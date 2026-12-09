@@ -1,0 +1,39 @@
+name: Verify
+
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Install ClamAV on the CI runner
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends clamav
+          sudo systemctl stop clamav-freshclam.service
+          sudo freshclam --stdout
+      - name: Scan harmless text using live ClamAV
+        run: |
+          python3 odyssey.py status
+          fixture="$(mktemp)"
+          trap 'rm -f -- "$fixture"' EXIT
+          printf '%s\n' 'Harmless Odyssey verification fixture.' > "$fixture"
+          python3 odyssey.py scan "$fixture"
+          test -s "$fixture"
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Run mocked Windows PowerShell tests
+        shell: powershell
+        run: |
+          .\tests\Test-Guard.ps1
+          .\tests\Test-Observe.ps1

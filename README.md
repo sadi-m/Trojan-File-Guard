@@ -1,0 +1,88 @@
+# Odyssey
+
+![Odyssey Saadi — Computer protection against trojans](assets/banner.png)
+
+**Computer protection against trojans.** Odyssey Saadi watches selected folders and sends new or changed files, including photos, to Microsoft Defender on Windows or ClamAV on Linux. It reports what the engine found and when it could not verify a file. Real-time system protection on Windows remains the responsibility of Microsoft Defender.
+
+Project maintainer **sadi-m**.
+
+## What's new
+
+The optional [process observer](#observe-a-running-program) reports new descendants of a selected PID, sustained CPU usage and changes in selected startup locations. Windows smoke tests use a regular child process and read the actual startup sources. Linux CI tests use a regular child process and a temporary XDG directory. These observations highlight activity to review and do not establish which process made a startup change.
+
+## Windows
+
+1. Download the ZIP from **Code → Download ZIP** and extract it. Windows PowerShell 5.1 and Microsoft Defender Antivirus are required. If the trusted archive was marked as downloaded, open its properties, select **Unblock** if present, and then extract it.
+2. Double-click `Start.cmd` or run it from a terminal. Choose **Watch incoming files**. Enter each folder path on a separate line and press Enter on a blank line to start. Press Enter immediately to select the Windows Downloads folder.
+3. Keep the terminal open. Press **Ctrl+C** or close the window to stop. Delete the extracted folder to remove Odyssey.
+
+`Start.cmd` applies `RemoteSigned` to its own PowerShell process. If organization policy blocks the script, that policy still applies. Start without elevation. If Defender refuses a scan for lack of permissions, open Windows PowerShell as an administrator and repeat that operation. Odyssey never elevates itself.
+
+Run these commands from the extracted folder in Windows PowerShell. If needed, start that shell with `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned`.
+
+| Command | Action |
+|---|---|
+| ` .\Guard.ps1 -Mode Watch ` | Watch Downloads. |
+| ` .\Guard.ps1 -Mode Watch -AdditionalFolders 'D:\Photos','C:\Exchange' ` | Watch Downloads and the two selected folders. |
+| ` .\Guard.ps1 -Mode Watch -WithoutDownloads -AdditionalFolders 'D:\Photos' -IncludeExisting ` | Watch the selected folder and scan its existing files. |
+| ` .\Guard.ps1 -Mode File -Path 'D:\Photos\image.jpg' ` | Scan one file. |
+| ` .\Guard.ps1 -Mode Status ` | Show Defender mode, service, real-time protection, and signature freshness. |
+| ` .\Guard.ps1 -Mode Quick ` or ` .\Guard.ps1 -Mode Full ` | Run Defender's built-in quick or full system scan. |
+
+## Linux
+
+Install Python 3 and ClamAV through your distribution's package manager. Initialize the official signature database through your distribution's FreshClam service or documented update procedure. Odyssey uses the installed tools and the privileges of the current user.
+
+Run `python3 odyssey.py` in a terminal and select folders as prompted. Press Enter immediately to watch `~/Downloads`. Press **Ctrl+C** to stop.
+
+```sh
+python3 odyssey.py status
+python3 odyssey.py scan "$HOME/Downloads/image.jpg"
+python3 odyssey.py scan "$HOME/Downloads"
+python3 odyssey.py watch "$HOME/Downloads" "$HOME/Pictures"
+python3 odyssey.py watch --include-existing "$HOME/Downloads"
+```
+
+Status displays the engine and signature database versions and checks the database date. A scan rejects an outdated database and uses ClamAV's official signatures. The configured database age limit is seven days. The file size limit is 100 MiB. Encrypted files and scan limits can prevent verification. The Linux entry point uses exit code **0** for no detections, **1** for a detection and **2** for an unverified result or operational error. A directory scan reports each file, with detections taking precedence in the aggregate exit code.
+
+## Observe a running program
+
+Find the program's PID while it is running and explicitly start a separate read-only session. Replace `1234` with that PID.
+
+```powershell
+.\Observe.ps1 -TargetPid 1234
+```
+
+```sh
+python3 observe.py --pid 1234
+```
+
+- **Process activity.** The observer samples visible process ancestry every two seconds by default and reports newly observed descendants. It checks creation times to guard against PID reuse. If the selected process exits or becomes unavailable, process and CPU observation ends. Startup observation continues until you press **Ctrl+C**.
+- **CPU alerts.** The observer measures processor time for the selected process and each visible descendant individually. CPU percentage equals the change in processor time divided by the elapsed wall time, multiplied by 100. Consuming one full logical CPU is 100%, so a multithreaded process can exceed 100%. A process must reach at least 80% in three consecutive intervals before a performance warning. Repeats occur at most once per minute for the sampled process. An unavailable counter is reported separately. High usage can be normal during installation or updates.
+- **Startup changes.** Windows compares the current-user and machine `Run` and `RunOnce` registry keys and the user and common Startup folders. Linux compares metadata of user `.desktop` files under `$XDG_CONFIG_HOME/autostart`, with `~/.config/autostart` as the default. Entries in these locations can affect what starts at login. Odyssey reports the location and entry name, without logging command lines or registry value data.
+
+The first sample establishes a baseline. The observer can miss short-lived processes, changes reversed between samples and inaccessible entries. Startup reports are separate from process reports and provide no evidence that the selected process made the change. The observer does not restart or terminate processes, change startup entries or send reports. Snapshots are kept in memory during the session.
+
+## Coverage and results
+
+- **Scanned, no detections.** The engine reported no detections for the file it scanned. Open it only if you trust the source.
+- **Threat detected.** The engine explicitly reported a detection. Leave the file unopened while you investigate.
+- **Could not verify.** The file may be incomplete, unavailable or changed, or the engine may have returned an error or an unknown response. Leave it unopened until you know why verification failed.
+
+Watch mode covers the immediate contents of the chosen folders. It checks new and changed files by default. It skips common temporary download extensions and waits at least five seconds without observed changes before submitting a file. Windows also checks that the file can be opened without sharing write access. Linux checks file metadata before and after the scan. A paused download can still look unchanged, and a file that appears and disappears between polls can be missed. Symbolic links are excluded. Windows also excludes network drives and reparse points, including cloud placeholders. Linux directory scans cover regular files directly in the selected directory.
+
+Odyssey submits photos, documents, executables and Java files such as `.jar`, `.class` and `.java` to the engine without launching the JVM. Detection and archive inspection depend on the engine and its limits.
+
+Odyssey starts only when you run it. It does not open files in their associated apps, execute them, upload them, delete them or change security settings. Defender's existing cloud submission and remediation settings continue to apply. Windows file scans request `-DisableRemediation`. System scans use Defender's normal remediation policy.
+
+## Defender diagnostics
+
+Code 0 from `MpCmdRun` can mean either no detections or successful remediation. Code 2 can mean a detection that needs attention or a scan error. For a file, Odyssey requires explicit output to report no detections. It treats unfamiliar or localized output as unverified. Microsoft documents that the file-scan mode used here reports detections through command output and does not write detection entries for that scan. [Microsoft Defender command reference](https://learn.microsoft.com/en-us/defender-endpoint/command-line-arguments-microsoft-defender-antivirus)
+
+For system scans, check **Windows Security → Virus & threat protection → Protection history** or the Defender Operational event log. Events 1000, 1001 and 1002 record scan start, completion and stop. Event 1116 records detections when the mode writes detection events. [Microsoft Defender event reference](https://learn.microsoft.com/en-us/defender-endpoint/troubleshoot-microsoft-defender-antivirus)
+
+## Tests
+
+On Windows, run ` .\tests\Test-Guard.ps1 ` for mocked result tests or add `-Live` to scan a harmless temporary text file with Defender. For Linux logic, run `python3 -m unittest discover -s tests`. To verify an installed Linux engine, run `status` and scan a harmless text file with current ClamAV signatures. [ClamAV scanner manual](https://manpages.debian.org/unstable/clamav/clamscan.1.en.html)
+
+Run ` .\tests\Test-Observe.ps1 -Live ` on Windows for ancestry, CPU and startup baseline tests. On Linux, the Python test suite exercises `/proc`, synthetic CPU counters and changes in a temporary XDG directory.
