@@ -29,6 +29,18 @@ foreach ($case in $cases) {
     $scan = @{ ExitCode = $case.Code; Output = $case.Output; Errors = $case.Errors }
     Assert-Equal (Get-FileVerdict $scan $filePath) $case.Expected $case.Name
 }
+Assert-Equal (Get-DefenderFailure @{ Output = 'Scan failed, hr=0x80070005'; Errors = ''; ExitCode = 2 }) 'Defender reported a permissions error.' 'Explicit Defender failure reason'
+
+$state = Join-Path ([IO.Path]::GetTempPath()) "odyssey-cache-$([guid]::NewGuid()).txt"
+try {
+    $key = Get-VersionKey $filePath '123:456:789'
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Write-WatchState $state @{ $key = $now }
+    Write-WatchState $state @{ $key = $now }
+    Assert-Equal (Read-WatchState $state)[$key] $now 'Local state survives reopen and replacement'
+    Assert-Equal ((Get-Content -LiteralPath $state -Raw) -match 'Downloads|example|.jpg') $false 'Local state contains no filenames'
+    Assert-Equal ((Get-VersionKey $filePath '123:457:789') -eq $key) $false 'Changed version has a different cache key'
+} finally { Remove-Item -LiteralPath $state -ErrorAction SilentlyContinue }
 
 if ($Live) {
     $base = Join-Path ([IO.Path]::GetTempPath()) "Одиссей $([guid]::NewGuid())"
@@ -44,6 +56,8 @@ if ($Live) {
         $result = Test-GuardFile $fixture
         Show-FileResult $fixture $result
         Assert-Equal $result.Verdict 'NoDetection' 'Live Defender, Unicode and spaces'
+        Add-Content -LiteralPath $fixture -Value 'Changed after Defender returned.'
+        Assert-Equal (Confirm-GuardResult $fixture $result).Verdict 'Retry' 'Discard an outdated Defender result before reporting'
         Assert-Equal (Test-Path -LiteralPath $fixture) $true 'Guard left the fixture in place'
         Compress-Archive -LiteralPath $fixture -DestinationPath $zip
         Move-Item -LiteralPath $zip -Destination $jar

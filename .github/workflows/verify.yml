@@ -27,6 +27,8 @@ jobs:
           printf '%s\n' 'Harmless Odyssey verification fixture.' > "$fixture"
           python3 odyssey.py scan "$fixture"
           test -s "$fixture"
+      - name: Verify completed downloads, restart catch-up and deduplication
+        run: ODYSSEY_LIVE_CLAMAV=1 python3 -m unittest discover -s tests -p test_odyssey.py -k live_watch -v
   windows:
     runs-on: windows-latest
     timeout-minutes: 4

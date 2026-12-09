@@ -105,6 +105,65 @@ function Get-FileStamp($Item) {
     return "$($Item.Length):$($Item.LastWriteTimeUtc.Ticks):$($Item.CreationTimeUtc.Ticks)"
 }
 
+function Get-VersionKey([string]$FilePath, [string]$Stamp) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$FilePath`0$Stamp"))
+        return [BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+}
+
+function Read-WatchState([string]$File) {
+    $state = @{}
+    if (!$File) { return $state }
+    try {
+        $item = Get-Item -LiteralPath $File
+        if ($item.Length -gt 1MB) { return $state }
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        foreach ($line in Get-Content -LiteralPath $File) {
+            if ($line -match '^([a-f0-9]{64}) ([0-9]{1,12})$') {
+                $time = [long]$Matches[2]
+                if ($time -ge $now - 604800 -and $time -le $now) { $state[$Matches[1]] = $time }
+            }
+        }
+    } catch { }
+    return $state
+}
+
+function Write-WatchState([string]$File, $State) {
+    $directory = [IO.Path]::GetDirectoryName($File)
+    [void][IO.Directory]::CreateDirectory($directory)
+    $temporary = [IO.Path]::Combine($directory, [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        $cutoff = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 604800
+        $entries = $State.GetEnumerator() | Where-Object Value -GE $cutoff |
+            Sort-Object Value -Descending | Select-Object -First 8192
+        [string[]]$lines = @($entries | ForEach-Object { "$($_.Key) $($_.Value)" })
+        [IO.File]::WriteAllLines($temporary, $lines)
+        if ([IO.File]::Exists($File)) { [IO.File]::Replace($temporary, $File, [NullString]::Value) }
+        else { [IO.File]::Move($temporary, $File) }
+    } finally {
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
+}
+
+function Get-DefenderFailure($Scan) {
+    $diagnostic = "$($Scan.Output)`n$($Scan.Errors)"
+    if ($diagnostic -match '0x80070005|access is denied|access denied') {
+        return 'Defender reported a permissions error.'
+    }
+    if ($diagnostic -match '0x800106ba|service.{0,30}(?:stopped|not running|disabled)') {
+        return 'The Microsoft Defender service is unavailable. Check Defender status.'
+    }
+    if ($diagnostic -match 'cancel(?:led|ed)|timed out') {
+        return 'Defender reported a cancelled or timed-out scan.'
+    }
+    if ($diagnostic -match '(?im)^(?:error: )?.*(?:skip(?:ped)?|encrypted|excluded|scan limit)') {
+        return 'Defender reported skipped or restricted content.'
+    }
+    return "Defender did not confirm a complete scan for this file (exit code $($Scan.ExitCode))."
+}
+
 function Test-GuardFile {
     param([string]$FilePath, [string]$ExpectedStamp, [switch]$Announce)
 
@@ -114,21 +173,40 @@ function Test-GuardFile {
         $item = Get-LocalItem $FilePath
         $stream = [IO.File]::Open($item.FullName, 'Open', 'Read', 'Read')
         $item.Refresh()
-        if (!$item.Exists -or ($ExpectedStamp -and (Get-FileStamp $item) -ne $ExpectedStamp)) {
+        $version = Get-FileStamp $item
+        if (!$item.Exists -or ($ExpectedStamp -and $version -ne $ExpectedStamp)) {
             return @{ Verdict = 'Retry'; Detail = 'The file changed before scanning.' }
         }
         if ($Announce) { Write-Host "Checking: $FilePath" }
         $started = $true
         $scan = Invoke-DefenderScan -ScanType 3 -FilePath $item.FullName
         $verdict = Get-FileVerdict $scan $item.FullName
-        return @{ Verdict = $verdict; Started = $started; Detail = "Defender exit code $($scan.ExitCode). $($scan.Output.Trim()) $($scan.Errors.Trim())".Trim() }
+        $detail = if ($verdict -eq 'Unknown') { Get-DefenderFailure $scan }
+            elseif ($verdict -eq 'Threat') { 'Defender explicitly reported a detection.' }
+            else { '' }
+        return Confirm-GuardResult $item.FullName @{ Verdict = $verdict; Started = $started; Version = $version; Detail = $detail }
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        return @{ Verdict = 'Retry'; Started = $started; Detail = 'The file disappeared before verification finished.' }
+    } catch [UnauthorizedAccessException] {
+        return @{ Verdict = 'Unknown'; Started = $started; Detail = 'The file or Defender could not be opened with your current permissions.' }
     } catch [IO.IOException] {
-        return @{ Verdict = 'Retry'; Started = $started; Detail = $_.Exception.Message }
+        return @{ Verdict = 'Retry'; Started = $started; Detail = 'The file is busy or Windows could not read it. Odyssey will retry in watch mode.' }
     } catch {
         return @{ Verdict = 'Unknown'; Started = $started; Detail = $_.Exception.Message }
     } finally {
         if ($stream) { $stream.Dispose() }
     }
+}
+
+function Confirm-GuardResult([string]$FilePath, $Result) {
+    if ($Result.Verdict -in @('Threat', 'NoDetection')) {
+        try { $current = Get-FileStamp (Get-LocalItem $FilePath) }
+        catch { $current = $null }
+        if ($current -ne $Result.Version) {
+            return @{ Verdict = 'Retry'; Started = $Result.Started; Detail = 'The file changed or disappeared before its result could be reported.' }
+        }
+    }
+    return $Result
 }
 
 function Show-FileResult($FilePath, $Result) {
@@ -157,15 +235,18 @@ function Watch-Folders {
     $requested = @($AdditionalFolders)
     if (!$WithoutDownloads) { $requested += Get-DownloadsFolder }
     if (!$requested.Count) { throw 'Specify at least one folder with -AdditionalFolders.' }
-    $roots = @($requested | ForEach-Object { (Get-LocalItem $_ -Directory).FullName } | Select-Object -Unique)
+    $roots = @($requested | ForEach-Object { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_) } | Select-Object -Unique)
     Write-Host ('Watching: ' + ($roots -join ', '))
     Write-Host 'Press Ctrl+C to stop.'
-    $known = @{}
+    $known = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $folderErrors = @{}
-    $initial = $true
+    $cacheFile = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Odyssey Saadi\processed-v1.txt' }
+    $processed = Read-WatchState $cacheFile
+    $cacheWarned = $false
+    $temporaryExtensions = @('.crdownload', '.part', '.partial', '.tmp', '.download', '.filepart')
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
-        $seen = @{}
+        $seen = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
         foreach ($root in $roots) {
             try {
                 $folder = Get-LocalItem $root -Directory
@@ -176,27 +257,54 @@ function Watch-Folders {
                 $folderErrors[$root] = $true
                 continue
             }
+            $partialTargets = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($file in $files) {
-                if ($file.Extension -in @('.crdownload', '.part', '.partial', '.tmp', '.download', '.filepart') -or
-                    ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+                if ($file.Extension -in $temporaryExtensions) {
+                    [void]$partialTargets.Add($file.FullName.Substring(0, $file.FullName.Length - $file.Extension.Length))
+                }
+            }
+            foreach ($file in $files) {
+                if ($file.Extension -in $temporaryExtensions -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
                 $filePath = $file.FullName
                 $seen[$filePath] = $true
+                if ($partialTargets.Contains($filePath)) {
+                    [void]$known.Remove($filePath)
+                    continue
+                }
                 $stamp = Get-FileStamp $file
                 $now = $clock.Elapsed.TotalSeconds
                 $entry = $known[$filePath]
                 if ($null -eq $entry -or $entry.Stamp -ne $stamp) {
+                    $key = Get-VersionKey $filePath $stamp
+                    $cutoff = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 604800
                     $known[$filePath] = @{
-                        Stamp = $stamp; Since = $now; Next = $now + 5
-                        Done = $initial -and !$IncludeExisting; ReportedFailure = $false; Announced = $false
+                        Stamp = $stamp; Key = $key; Since = $now; Next = $now + 5
+                        Done = !$IncludeExisting -and $processed[$key] -ge $cutoff
+                        ReportedFailure = $false; Announced = $false
                     }
                     continue
                 }
                 if ($entry.Done -or $now -lt $entry.Next) { continue }
                 $result = Test-GuardFile $filePath $stamp -Announce:(!$entry.Announced)
+                $result = Confirm-GuardResult $filePath $result
                 $entry.Announced = $entry.Announced -or $result.Started
                 if ($result.Verdict -in @('Threat', 'NoDetection')) {
                     Show-FileResult $filePath $result
                     $entry.Done = $true
+                    $processed[$entry.Key] = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                    if ($processed.Count -gt 8192) {
+                        $bounded = @{}
+                        $processed.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 8192 |
+                            ForEach-Object { $bounded[$_.Key] = $_.Value }
+                        $processed = $bounded
+                    }
+                    try {
+                        if (!$cacheFile) { throw 'Local application data folder is unavailable.' }
+                        Write-WatchState $cacheFile $processed
+                    } catch {
+                        if (!$cacheWarned) { Write-Warning "Local scan state is unavailable. Files may be checked again after restarting. $($_.Exception.Message)" }
+                        $cacheWarned = $true
+                    }
                 } elseif ($result.Verdict -eq 'Retry' -and ($now - $entry.Since) -lt 30) {
                     $entry.Next = $now + 2
                 } else {
@@ -214,11 +322,10 @@ function Watch-Folders {
                     Show-FileResult $filePath @{ Verdict = 'Unknown'; Detail = 'The file disappeared before it could be scanned.' }
                 }
                 if (!$folderErrors.ContainsKey([IO.Path]::GetDirectoryName($filePath))) {
-                    $known.Remove($filePath)
+                    [void]$known.Remove($filePath)
                 }
             }
         }
-        $initial = $false
         Start-Sleep -Seconds 2
     }
 }
@@ -265,7 +372,7 @@ function Invoke-Guard([string]$Action) {
         'File' {
             if (!$Path) { throw 'Specify a file with -Path.' }
             Write-Host "Checking: $Path"
-            Show-FileResult $Path (Test-GuardFile $Path)
+            Show-FileResult $Path (Confirm-GuardResult $Path (Test-GuardFile $Path))
         }
         'Quick' { Start-SystemScan 1 }
         'Full' { Start-SystemScan 2 }
@@ -285,20 +392,20 @@ if ($Mode -eq 'Menu') {
     while ($true) {
         Write-Host "`n1. Watch incoming files   2. Defender status"
         Write-Host '3. Quick scan   4. Full scan   0. Exit'
-        $choice = Read-Host 'Choose a mode'
+        $choice = Read-Host 'Choose a mode (Enter to watch)'
         if ($null -eq $choice -or $choice -eq '0') { break }
+        if ([string]::IsNullOrWhiteSpace($choice)) { $choice = '1' }
         $actions = @{ '1' = 'Watch'; '2' = 'Status'; '3' = 'Quick'; '4' = 'Full' }
         if (!$actions.ContainsKey($choice)) { continue }
         try {
             if ($choice -eq '1' -and !$AdditionalFolders.Count -and !$WithoutDownloads) {
                 $folders = @(while ($true) {
-                    $folder = Read-Host 'Folder path (Enter to start, default Downloads)'
+                    $folder = Read-Host 'Additional folder path (Enter to start watching Downloads and any extras)'
                     if ([string]::IsNullOrWhiteSpace($folder)) { break }
                     $folder.Trim().Trim('"')
                 })
                 & {
                     $AdditionalFolders = $folders
-                    $WithoutDownloads = [bool]$folders.Count
                     Invoke-Guard 'Watch'
                 }
             } else { Invoke-Guard $actions[$choice] }

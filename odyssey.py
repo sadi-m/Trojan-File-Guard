@@ -3,6 +3,8 @@
 
 import argparse
 from datetime import datetime, timedelta
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -10,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -18,6 +21,8 @@ MAX_FILE_BYTES = 100 * 1024 * 1024
 TEMP_SUFFIXES = {".crdownload", ".part", ".partial", ".tmp", ".download", ".filepart"}
 LABELS = {0: "Scanned, no detections", 1: "Threat detected", 2: "Could not verify"}
 ENGINE_ENV = dict(os.environ, LC_ALL="C")
+STATE_LIMIT = 8192
+STATE_TTL = 7 * 86400
 
 
 def engine_status(engine):
@@ -46,11 +51,61 @@ def classify(code, output, errors):
             and re.search(r"^Scanned files:[ \t]+[1-9]\d*[ \t]*$", output, re.MULTILINE)
             and not re.search(r"error|warning|skipped", output, re.IGNORECASE)):
         return 0, ""
-    return 2, (errors.strip() or output.strip() or f"ClamAV exit code {code}")[:2000]
+    for prefix, reason in zip(coverage_alerts, (
+        "ClamAV reached a scan limit.", "ClamAV reported encrypted content.",
+        "ClamAV reported damaged or unreadable content.",
+    )):
+        if any(name.startswith(prefix) for name in signatures):
+            return 2, reason
+    diagnostic = errors + "\n" + output
+    if re.search(r"database|signature|\bCVD\b|libclamav error.*load", diagnostic, re.IGNORECASE):
+        return 2, "ClamAV could not use its signature database. Run Odyssey status and check FreshClam."
+    if re.search(r"permission denied|access denied", diagnostic, re.IGNORECASE):
+        return 2, "ClamAV reported a permissions error."
+    return 2, f"ClamAV did not confirm a complete scan (exit code {code})."
 
 
 def stamp(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def version_key(path, version):
+    digest = hashlib.sha256(os.fsencode(path))
+    digest.update(b"\0" + ascii(version).encode("ascii"))
+    return digest.hexdigest()
+
+
+def state_path():
+    root = Path(os.environ.get("XDG_STATE_HOME") or "")
+    return (root if root.is_absolute() else Path.home() / ".local" / "state") / "odyssey-saadi" / "processed-v1.json"
+
+
+def recent_entries(entries):
+    cutoff = int(time.time()) - STATE_TTL
+    valid = ((key, value) for key, value in entries.items()
+             if re.fullmatch(r"[a-f0-9]{64}", key) and type(value) is int and cutoff <= value <= cutoff + STATE_TTL)
+    return dict(sorted(valid, key=lambda pair: pair[1], reverse=True)[:STATE_LIMIT])
+
+
+def load_state(path):
+    try:
+        with path.open(encoding="utf-8") as source:
+            data = json.loads(source.read(1024 * 1024))
+        return recent_entries(data) if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(path, entries):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as target:
+        temporary = Path(target.name)
+        try:
+            json.dump(recent_entries(entries), target, separators=(",", ":"))
+            target.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def checked_path(value, match_type):
@@ -67,8 +122,12 @@ def scan_file(engine, path, expected=None):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as source:
             before = os.fstat(source.fileno())
-            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_FILE_BYTES:
-                return 2, "File is empty, oversized, or no longer a regular file."
+            if not stat.S_ISREG(before.st_mode):
+                return 2, "The path no longer points to a regular file."
+            if before.st_size == 0:
+                return 2, "The file is empty. ClamAV did not scan content."
+            if before.st_size > MAX_FILE_BYTES:
+                return 2, "The file exceeds Odyssey's 100 MiB ClamAV limit."
             if expected is not None and stamp(before) != expected:
                 return 2, "File changed before scanning."
             response = subprocess.run(
@@ -79,11 +138,17 @@ def scan_file(engine, path, expected=None):
                 env=ENGINE_ENV, timeout=180, check=False,
             )
             result = classify(response.returncode, response.stdout, response.stderr)
-            if result[0] != 1 and (stamp(os.fstat(source.fileno())) != stamp(before)
-                                   or stamp(path.lstat()) != stamp(before)):
-                return 2, "File changed during scanning."
+            if (stamp(os.fstat(source.fileno())) != stamp(before)
+                    or stamp(checked_path(path, stat.S_ISREG).lstat()) != stamp(before)):
+                return 2, "The file changed during scanning. The earlier result is not valid for this version."
             return result
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except FileNotFoundError:
+        return 2, "The file disappeared before verification finished."
+    except PermissionError:
+        return 2, "The file could not be opened with your current permissions."
+    except subprocess.TimeoutExpired:
+        return 2, "ClamAV did not finish within three minutes."
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         return 2, str(error)
 
 
@@ -113,32 +178,57 @@ def direct_files(directory):
 def watch(engine, directories, include_existing):
     observed = {}
     unavailable = set()
-    initial = True
+    cache_path = state_path()
+    processed = load_state(cache_path)
+    cache_warned = False
     print("Watching: " + ", ".join(map(str, directories)), flush=True)
     print("Press Ctrl+C to stop.", flush=True)
     while True:
         seen = set()
         for directory in directories:
             try:
-                for path, version in direct_files(directory):
+                files = list(direct_files(directory))
+                partial_targets = {path.with_suffix("") for path, _ in files if path.suffix.lower() in TEMP_SUFFIXES}
+                for path, version in files:
                     if path.suffix.lower() in TEMP_SUFFIXES:
                         continue
                     seen.add(path)
+                    if path in partial_targets:
+                        observed.pop(path, None)
+                        continue
                     now = time.monotonic()
                     previous, ready, reported = observed.get(path, (None, 0, False))
                     if version != previous:
-                        baseline = initial and not include_existing
-                        observed[path] = (version, float("inf") if baseline else now + 5, baseline)
+                        key = version_key(path, version)
+                        covered = not include_existing and processed.get(key, 0) >= int(time.time()) - STATE_TTL
+                        observed[path] = (version, float("inf") if covered else now + 5, covered)
                     elif now >= ready:
                         if not reported:
                             print(f"Checking: {str(path)!r}", flush=True)
                         result = scan_file(engine, path, version)
+                        if result[0] in (0, 1):
+                            try:
+                                current = stamp(checked_path(path, stat.S_ISREG).lstat())
+                            except (OSError, ValueError, RuntimeError):
+                                current = None
+                            if current != version:
+                                result = (2, "The file changed before its result could be reported.")
                         if not reported or result[0] != 2:
                             report(path, result)
                         retry_at = time.monotonic() + 60 if result[0] == 2 else float("inf")
                         observed[path] = (version, retry_at, True)
+                        if result[0] in (0, 1):
+                            processed[version_key(path, version)] = int(time.time())
+                            if len(processed) > STATE_LIMIT:
+                                processed = recent_entries(processed)
+                            try:
+                                save_state(cache_path, processed)
+                            except OSError:
+                                if not cache_warned:
+                                    print("Local scan state is unavailable. Files may be checked again after restarting.", file=sys.stderr)
+                                    cache_warned = True
                 unavailable.discard(directory)
-            except (OSError, ValueError) as error:
+            except (OSError, ValueError, RuntimeError) as error:
                 if directory not in unavailable:
                     print(f"Folder unavailable: {str(directory)!r}: {str(error)!r}", file=sys.stderr)
                 unavailable.add(directory)
@@ -147,7 +237,6 @@ def watch(engine, directories, include_existing):
             if not observed[path][2]:
                 report(path, (2, "File disappeared before scanning."))
             del observed[path]
-        initial = False
         time.sleep(2)
 
 
@@ -158,10 +247,32 @@ def choose_folders():
     print("Odyssey Saadi | sadi-m")
     folders = []
     while True:
-        value = input("Folder path (Enter to start, default ~/Downloads): ").strip()
+        value = input("Additional folder path (Enter to start watching Downloads and any extras): ").strip()
         if not value:
             return folders
         folders.append(Path(value).expanduser())
+
+
+def downloads_folder():
+    home = Path.home()
+    root = Path(os.environ.get("XDG_CONFIG_HOME") or "")
+    config = (root if root.is_absolute() else home / ".config") / "user-dirs.dirs"
+    try:
+        with config.open(encoding="utf-8") as source:
+            lines = source.read(65536).splitlines()
+    except (OSError, ValueError):
+        return home / "Downloads"
+    for line in reversed(lines):
+        match = re.fullmatch(r'XDG_DOWNLOAD_DIR="((?:[^"\\]|\\.)*)"', line.strip())
+        if match:
+            raw = match.group(1)
+            if raw.startswith("$HOME/"):
+                raw = str(home) + raw[5:]
+            configured = Path(os.path.normpath(re.sub(r'\\(["\\`$])', r"\1", raw)))
+            if configured.is_absolute() and configured != home:
+                return configured
+            break
+    return home / "Downloads"
 
 
 def main(argv=None):
@@ -172,7 +283,8 @@ def main(argv=None):
     scan.add_argument("path", type=Path)
     watcher = commands.add_parser("watch", help="watch the immediate contents of selected directories")
     watcher.add_argument("directories", type=Path, nargs="*")
-    watcher.add_argument("--include-existing", action="store_true")
+    watcher.add_argument("--include-existing", action="store_true", help="recheck existing files even if recently reported")
+    watcher.add_argument("--without-downloads", action="store_true", help="watch only the explicitly selected folders")
     args = parser.parse_args(argv)
     try:
         if args.command is None:
@@ -182,6 +294,7 @@ def main(argv=None):
             args.command = "watch"
             args.directories = choose_folders()
             args.include_existing = False
+            args.without_downloads = False
         if not sys.platform.startswith("linux"):
             raise ValueError("This entry point requires Linux. On Windows, use Start.cmd or Guard.ps1.")
         engine = shutil.which("clamscan")
@@ -191,8 +304,12 @@ def main(argv=None):
             engine_status(engine)
             return 0
         if args.command == "watch":
-            folders = args.directories or [Path.home() / "Downloads"]
-            directories = tuple(dict.fromkeys(checked_path(path, stat.S_ISDIR) for path in folders))
+            folders = list(args.directories)
+            if not args.without_downloads:
+                folders.insert(0, downloads_folder())
+            if not folders:
+                raise ValueError("Select at least one folder when using --without-downloads.")
+            directories = tuple(dict.fromkeys(Path(os.path.abspath(path)) for path in folders))
             watch(engine, directories, args.include_existing)
         elif args.path.is_dir():
             results = set()

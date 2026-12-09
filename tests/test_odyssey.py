@@ -1,7 +1,9 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +35,25 @@ class ClamAVResults(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "signature database"):
                 odyssey.engine_status("clamscan")
 
+    def test_persistent_state_contains_no_names_and_rejects_expired_entries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "state.json"
+            key = odyssey.version_key(Path("personal-photo.jpg"), (1, 2, 3))
+            now = int(time.time())
+            odyssey.save_state(path, {"a" * 64: now - odyssey.STATE_TTL - 1, key: now})
+            self.assertEqual(odyssey.load_state(path), {key: now})
+            self.assertNotIn("personal-photo", path.read_text(encoding="utf-8"))
+            self.assertNotEqual(key, odyssey.version_key(Path("personal-photo.jpg"), (1, 2, 4)))
+
+    def test_xdg_downloads_uses_configured_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "user-dirs.dirs"
+            with patch.dict(os.environ, XDG_CONFIG_HOME=folder):
+                config.write_text('XDG_DOWNLOAD_DIR="$HOME/Folder with spaces"\n', encoding="utf-8")
+                self.assertEqual(odyssey.downloads_folder(), Path.home() / "Folder with spaces")
+                config.write_text('XDG_DOWNLOAD_DIR="$HOME/"\n', encoding="utf-8")
+                self.assertEqual(odyssey.downloads_folder(), Path.home() / "Downloads")
+
     @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "Requires POSIX file descriptors")
     def test_open_file_and_verify_it_with_mock_engine(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -47,9 +68,66 @@ class ClamAVResults(unittest.TestCase):
             with patch.object(odyssey.subprocess, "run", side_effect=fake_engine):
                 self.assertEqual(odyssey.scan_file("clamscan", fixture), (0, ""))
                 self.assertEqual(fixture.read_text(encoding="utf-8"), "Harmless text.")
+            def scanner_while_file_changes(command, **kwargs):
+                fixture.write_text("New version during scan.", encoding="utf-8")
+                return subprocess.CompletedProcess(command, 1, "stdin: Test.SyntheticLabel FOUND\n", "")
+
+            with patch.object(odyssey.subprocess, "run", side_effect=scanner_while_file_changes):
+                self.assertEqual(odyssey.scan_file("clamscan", fixture)[0], 2)
             link = fixture.with_name("link")
             link.symlink_to(fixture)
             self.assertEqual(odyssey.scan_file("clamscan", link)[0], 2)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.environ.get("ODYSSEY_LIVE_CLAMAV") == "1",
+                         "Requires installed ClamAV and current signatures")
+    def test_live_watch_recovers_offline_files_and_skips_previous_versions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            downloads = root / "incoming"
+            downloads.mkdir()
+            state = root / "state"
+            log = root / "watch.log"
+            prior = downloads / "prior.jar"
+            prior.write_text("Completed before starting the watcher.", encoding="utf-8")
+            partial = downloads / "incoming.exe.part"
+            partial.write_text("A harmless incomplete download.", encoding="utf-8")
+            final = downloads / "incoming.exe"
+            final.write_text("A harmless placeholder for the partial download.", encoding="utf-8")
+            command = [sys.executable, odyssey.__file__, "watch", "--without-downloads", str(downloads)]
+            env = dict(os.environ, XDG_STATE_HOME=str(state))
+
+            def wait_for(filename, process):
+                deadline = time.monotonic() + 40
+                while time.monotonic() < deadline and process.poll() is None:
+                    output = log.read_text(encoding="utf-8")
+                    if any(line.startswith("Scanned, no detections") and filename in line for line in output.splitlines()):
+                        return output
+                    time.sleep(0.25)
+                self.fail(log.read_text(encoding="utf-8"))
+
+            with log.open("w", encoding="utf-8") as output:
+                with subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT) as process:
+                    try:
+                        self.assertNotIn("incoming.exe", wait_for(prior.name, process))
+                        partial.replace(final)
+                        wait_for("incoming.exe", process)
+                        cache = state / "odyssey-saadi" / "processed-v1.json"
+                        deadline = time.monotonic() + 5
+                        while len(odyssey.load_state(cache)) < 2 and time.monotonic() < deadline:
+                            time.sleep(0.1)
+                        self.assertEqual(len(odyssey.load_state(cache)), 2)
+                    finally:
+                        process.terminate()
+            missed = downloads / "missed.jpg"
+            missed.write_text("Completed while the watcher was stopped.", encoding="utf-8")
+            with log.open("w", encoding="utf-8") as output:
+                with subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT) as process:
+                    try:
+                        result = wait_for(missed.name, process)
+                        self.assertNotIn("prior.jar", result)
+                        self.assertNotIn("incoming.exe", result)
+                    finally:
+                        process.terminate()
 
 
 if __name__ == "__main__":

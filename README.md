@@ -8,12 +8,14 @@ Project maintainer **sadi-m**.
 
 ## What's new
 
+Watch mode now checks completed files that arrived while Odyssey was stopped. It remembers recently reported versions locally, checks the file version again before reporting, and explains common reasons a scan could not be verified.
+
 The optional [process observer](#observe-a-running-program) reports new descendants of a selected PID, sustained CPU usage and changes in selected startup locations. Windows smoke tests use a regular child process and read the actual startup sources. Linux CI tests use a regular child process and a temporary XDG directory. These observations highlight activity to review and do not establish which process made a startup change.
 
 ## Windows
 
 1. Download the ZIP from **Code → Download ZIP** and extract it. Windows PowerShell 5.1 and Microsoft Defender Antivirus are required. If the trusted archive was marked as downloaded, open its properties, select **Unblock** if present, and then extract it.
-2. Double-click `Start.cmd` or run it from a terminal. Choose **Watch incoming files**. Enter each folder path on a separate line and press Enter on a blank line to start. Press Enter immediately to select the Windows Downloads folder.
+2. Double-click `Start.cmd` or run it from a terminal. Press Enter to choose **Watch incoming files**. Enter each additional folder path on a separate line, then press Enter on a blank line to start watching Downloads and the folders you added.
 3. Keep the terminal open. Press **Ctrl+C** or close the window to stop. Delete the extracted folder to remove Odyssey.
 
 `Start.cmd` applies `RemoteSigned` to its own PowerShell process. If organization policy blocks the script, that policy still applies. Start without elevation. If Defender refuses a scan for lack of permissions, open Windows PowerShell as an administrator and repeat that operation. Odyssey never elevates itself.
@@ -24,23 +26,23 @@ Run these commands from the extracted folder in Windows PowerShell. If needed, s
 |---|---|
 | ` .\Guard.ps1 -Mode Watch ` | Watch Downloads. |
 | ` .\Guard.ps1 -Mode Watch -AdditionalFolders 'D:\Photos','C:\Exchange' ` | Watch Downloads and the two selected folders. |
-| ` .\Guard.ps1 -Mode Watch -WithoutDownloads -AdditionalFolders 'D:\Photos' -IncludeExisting ` | Watch the selected folder and scan its existing files. |
+| ` .\Guard.ps1 -Mode Watch -WithoutDownloads -AdditionalFolders 'D:\Photos' -IncludeExisting ` | Watch only the selected folder and recheck existing files even if recently reported. |
 | ` .\Guard.ps1 -Mode File -Path 'D:\Photos\image.jpg' ` | Scan one file. |
 | ` .\Guard.ps1 -Mode Status ` | Show Defender mode, service, real-time protection, and signature freshness. |
 | ` .\Guard.ps1 -Mode Quick ` or ` .\Guard.ps1 -Mode Full ` | Run Defender's built-in quick or full system scan. |
 
 ## Linux
 
-Install Python 3 and ClamAV through your distribution's package manager. Initialize the official signature database through your distribution's FreshClam service or documented update procedure. Odyssey uses the installed tools and the privileges of the current user.
+Install Python 3.8 or later and ClamAV through your distribution's package manager. Initialize the official signature database through your distribution's FreshClam service or documented update procedure. Odyssey uses the installed tools and the privileges of the current user.
 
-Run `python3 odyssey.py` in a terminal and select folders as prompted. Press Enter immediately to watch `~/Downloads`. Press **Ctrl+C** to stop.
+Run `python3 odyssey.py` in a terminal. Enter additional folders as prompted or press Enter immediately to watch only Downloads. Odyssey uses the XDG Downloads location when available and otherwise uses `~/Downloads`. Press **Ctrl+C** to stop.
 
 ```sh
 python3 odyssey.py status
 python3 odyssey.py scan "$HOME/Downloads/image.jpg"
 python3 odyssey.py scan "$HOME/Downloads"
-python3 odyssey.py watch "$HOME/Downloads" "$HOME/Pictures"
-python3 odyssey.py watch --include-existing "$HOME/Downloads"
+python3 odyssey.py watch "$HOME/Pictures"
+python3 odyssey.py watch --without-downloads --include-existing "$HOME/Pictures"
 ```
 
 Status displays the engine and signature database versions and checks the database date. A scan rejects an outdated database and uses ClamAV's official signatures. The configured database age limit is seven days. The file size limit is 100 MiB. Encrypted files and scan limits can prevent verification. The Linux entry point uses exit code **0** for no detections, **1** for a detection and **2** for an unverified result or operational error. A directory scan reports each file, with detections taking precedence in the aggregate exit code.
@@ -69,7 +71,11 @@ The first sample establishes a baseline. The observer can miss short-lived proce
 - **Threat detected.** The engine explicitly reported a detection. Leave the file unopened while you investigate.
 - **Could not verify.** The file may be incomplete, unavailable or changed, or the engine may have returned an error or an unknown response. Leave it unopened until you know why verification failed.
 
-Watch mode covers the immediate contents of the chosen folders. It checks new and changed files by default. It skips common temporary download extensions and waits at least five seconds without observed changes before submitting a file. Windows also checks that the file can be opened without sharing write access. Linux checks file metadata before and after the scan. A paused download can still look unchanged, and a file that appears and disappears between polls can be missed. Symbolic links are excluded. Windows also excludes network drives and reparse points, including cloud placeholders. Linux directory scans cover regular files directly in the selected directory.
+Watch mode polls the immediate contents of the chosen folders, including files already present at launch. It skips common temporary download extensions, postpones final filenames with a matching partial-download sibling, and waits at least five seconds without observed changes before submitting a file. Once a temporary file is renamed to its final path, the final file is considered for scanning. Windows holds the file open without sharing write or delete access while Defender scans. Linux checks the opened file and its path before and after ClamAV scans. Both check the observed version again before reporting a detection or no detections. If it changed or disappeared, Odyssey discards that result. The next observed version can be scanned separately.
+
+The local watch state stores up to 8,192 digests of file paths and version metadata, with report times for up to seven days. It stores no plaintext filenames, file contents, or scan transcripts. State is under `%LOCALAPPDATA%\Odyssey Saadi` on Windows and `$XDG_STATE_HOME/odyssey-saadi` (default `~/.local/state/odyssey-saadi`) on Linux. Unverified results are retried and are not saved as completed scans. A renamed file can be checked again at its new path. Run with `-IncludeExisting` or `--include-existing` to recheck recently reported versions.
+
+A paused download with a final filename can look unchanged. Files removed before the next poll or before the watcher restarts cannot be scanned. Version checks compare filesystem metadata and do not provide continuous monitoring or a byte-for-byte guarantee. Watch mode excludes symbolic links. Windows also excludes network drives and reparse points, including cloud placeholders. Linux directory scans cover regular files directly in the selected directory. A result applies to what the engine examined. It cannot certify coverage of every embedded or encrypted item.
 
 Odyssey submits photos, documents, executables and Java files such as `.jar`, `.class` and `.java` to the engine without launching the JVM. Detection and archive inspection depend on the engine and its limits.
 
