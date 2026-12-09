@@ -54,6 +54,27 @@ class ClamAVResults(unittest.TestCase):
         sound.assert_called_once_with()
         self.assertNotIn("\a", output.getvalue())
 
+    def test_only_safe_names_from_this_scan_are_reported(self):
+        malicious_name = "\x1b[31mHidden"
+        lines = (f"stdin: {malicious_name} FOUND\nstdin: /private/other FOUND\n"
+                 "/private/path: Other.Label FOUND\nstdin: Test.Sample FOUND\nstdin: Test.Sample FOUND\n")
+        self.assertEqual(odyssey.classify(1, lines, ""), (1, "Test.Sample"))
+        unnamed = odyssey.classify(1, "stdin: /private/other FOUND\n", "")
+        self.assertEqual(unnamed, (1, ""))
+        output = StringIO()
+        with patch.object(odyssey, "play_threat_sound"), redirect_stdout(output):
+            odyssey.report(Path("example.txt"), unnamed)
+        self.assertIn("Имя угрозы недоступно", output.getvalue())
+        self.assertNotIn("/private/", output.getvalue())
+
+    def test_engine_errors_have_safe_actions_without_raw_output(self):
+        _, error = odyssey.classify(2, "Unrecognized response /private/database.txt", "")
+        self.assertIn("Причина не установлена", error)
+        self.assertNotIn("/private/", error)
+        _, error = odyssey.classify(2, "ERROR: Virus database is too old: /private/daily.cvd", "")
+        self.assertIn("FreshClam", error)
+        self.assertNotIn("/private/", error)
+
     def test_status_rejects_missing_database(self):
         response = subprocess.CompletedProcess([], 0, "ClamAV 1.4.4\n", "")
         with patch.object(odyssey.subprocess, "run", return_value=response):

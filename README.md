@@ -10,9 +10,11 @@ Project maintainer **sadi-m**.
 
 ## What's new
 
+File scan results now show a threat name when the engine links it to the file under review. Unverified results explain the known reason and suggest a safe next step. Odyssey filters engine output rather than displaying raw logs or unrelated paths.
+
 Odyssey plays three short tones on confirmed file detections in watch and one-off scan modes. The alert is on by default and can be disabled for the current terminal session.
 
-The Windows and Linux menus, scan results, and process observer now use Russian by default. Command names, flags, exit codes, and the original engine diagnostics are unchanged.
+The Windows and Linux menus, scan results, and process observer now use Russian by default. Command names, flags and exit codes are unchanged.
 
 Watch mode now checks completed files that arrived while Odyssey was stopped. It remembers recently reported versions locally, checks the file version again before reporting, and explains common reasons a scan could not be verified.
 
@@ -74,8 +76,8 @@ The first sample establishes a baseline. The observer can miss short-lived proce
 ## Coverage and results
 
 - **Scanned, no detections.** The engine reported no detections for the file it scanned. Open it only if you trust the source.
-- **Threat detected.** The engine explicitly reported a detection. Leave the file unopened while you investigate.
-- **Could not verify.** The file may be incomplete, unavailable or changed, or the engine may have returned an error or an unknown response. Leave it unopened until you know why verification failed.
+- **Threat detected.** The engine explicitly reported a detection. Odyssey displays up to three distinct, validated names associated with the file by the engine, or says that a name is unavailable. Leave the file unopened while you investigate.
+- **Could not verify.** Odyssey explains the next step when the reason is known, such as a timeout, permissions error or unavailable signatures. If the engine response is unfamiliar, Odyssey reports the reason as unknown and suggests checking the engine status before retrying. Leave the file unopened until verification succeeds.
 
 On Windows, the alert uses the system console tone. On Linux, it sends a bell to the terminal on standard error when it is a terminal. Some terminals mute the bell or show a visual alert instead. Scan failures, clean results, CPU warnings and system scans without a confirmed new detection produce no Odyssey tone. To mute it, set `$env:ODYSSEY_NO_SOUND = '1'` in PowerShell before starting Odyssey, or prefix the Linux command with `ODYSSEY_NO_SOUND=1`.
 
@@ -112,3 +114,5 @@ Run ` .\tests\Test-Observe.ps1 -Live ` on Windows for ancestry, CPU and startup 
 Нажмите **Ctrl+C**, чтобы остановить наблюдение. «Проверено без обнаружений» означает, что движок не обнаружил угроз в проверенном содержимом. Открывайте файл, только если доверяете источнику. При обнаружении угрозы или ошибке проверки оставьте файл закрытым до выяснения причины.
 
 При подтверждённом обнаружении угрозы в файле Odyssey подаёт три коротких звуковых сигнала. В Linux слышимость зависит от настройки звонка терминала. Чтобы отключить звук, перед запуском задайте в PowerShell `$env:ODYSSEY_NO_SOUND = '1'` или запустите в Linux `ODYSSEY_NO_SOUND=1 python3 odyssey.py`.
+
+Odyssey показывает имя угрозы, если движок связал его с проверяемым файлом. Иначе программа сообщит, что имя недоступно. При ошибке проверки Odyssey покажет известную причину и подскажет следующий шаг. Незнакомый ответ движка отображается как ошибка с неустановленной причиной.

@@ -45,24 +45,30 @@ def engine_status(engine):
 def classify(code, output, errors):
     signatures = re.findall(r"^stdin: (\S+) FOUND$", output, re.MULTILINE)
     coverage_alerts = ("Heuristics.Limits.", "Heuristics.Encrypted.", "Heuristics.Broken.")
-    if code == 1 and not errors.strip() and any(not name.startswith(coverage_alerts) for name in signatures):
-        return 1, ", ".join(signatures)
+    if code == 1 and not errors.strip():
+        detections = [name for name in signatures if not name.startswith(coverage_alerts)]
+        if detections:
+            names = (name for name in detections if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}", name))
+            return 1, ", ".join(list(dict.fromkeys(names))[:3])
     if (code == 0 and not errors.strip() and "stdin: OK" in output.splitlines()
             and re.search(r"^Scanned files:[ \t]+[1-9]\d*[ \t]*$", output, re.MULTILINE)
             and not re.search(r"error|warning|skipped", output, re.IGNORECASE)):
         return 0, ""
     for prefix, reason in zip(coverage_alerts, (
-        "ClamAV достиг лимита проверки.", "ClamAV обнаружил зашифрованное содержимое.",
-        "ClamAV обнаружил повреждённое или нечитаемое содержимое.",
+        "ClamAV достиг лимита проверки. Запросите у источника копию, которую движок сможет проверить.",
+        "ClamAV обнаружил зашифрованное содержимое. Запросите у источника доступную для проверки копию.",
+        "ClamAV обнаружил повреждённое или нечитаемое содержимое. Запросите исправную копию и проверьте её.",
     )):
         if any(name.startswith(prefix) for name in signatures):
             return 2, reason
     diagnostic = errors + "\n" + output
-    if re.search(r"database|signature|\bCVD\b|libclamav error.*load", diagnostic, re.IGNORECASE):
-        return 2, "ClamAV не смог использовать базу сигнатур. Выполните команду status и проверьте FreshClam."
-    if re.search(r"permission denied|access denied", diagnostic, re.IGNORECASE):
-        return 2, "ClamAV сообщил об ошибке доступа."
-    return 2, f"ClamAV не подтвердил полную проверку (код завершения {code})."
+    if re.search(r"(?im)(?:^\s*|:\s*)(?:permission denied|access denied)[.]?\s*$", diagnostic):
+        return 2, "ClamAV сообщил об ошибке доступа. Проверьте права на чтение файла и повторите проверку."
+    if re.search(r"(?im)^\s*(?:ERROR:\s*)?(?:virus database\b|signature database\b|CVD\b|no supported database\b|"
+                 r"(?:can't|cannot|failed to) load .*\b(?:database|signatures?|CVD)\b|LibClamAV Error:.*\bcl_load\b)",
+                 diagnostic):
+        return 2, "ClamAV не смог использовать базу сигнатур. Проверьте её командой status и обновите базу через FreshClam."
+    return 2, f"ClamAV не подтвердил полную проверку (код {code}). Причина не установлена. Проверьте состояние ClamAV и повторите проверку."
 
 
 def stamp(info):
@@ -123,33 +129,36 @@ def scan_file(engine, path, expected=None):
         with os.fdopen(fd, "rb") as source:
             before = os.fstat(source.fileno())
             if not stat.S_ISREG(before.st_mode):
-                return 2, "По указанному пути больше нет обычного файла."
+                return 2, "По этому пути больше нет обычного файла. Выберите актуальный файл и повторите проверку."
             if before.st_size == 0:
-                return 2, "Файл пуст. ClamAV не проверял содержимое."
+                return 2, "Файл пуст. Если он загружается, дождитесь завершения загрузки и проверьте его снова."
             if before.st_size > MAX_FILE_BYTES:
-                return 2, "Размер файла превышает лимит Odyssey для ClamAV (100 МиБ)."
+                return 2, "Файл превышает лимит Odyssey для ClamAV (100 МиБ). Оставьте его закрытым до проверки средством, которое поддерживает такой размер."
             if expected is not None and stamp(before) != expected:
-                return 2, "Файл изменился перед проверкой."
-            response = subprocess.run(
-                [engine, f"--fail-if-cvd-older-than={DATABASE_MAX_AGE}", "--official-db-only=yes",
-                 "--alert-exceeds-max=yes", "--alert-encrypted=yes", "--max-filesize=100M",
-                 "--stdout", "-"],
-                stdin=source, capture_output=True, text=True, errors="replace",
-                env=ENGINE_ENV, timeout=180, check=False,
-            )
+                return 2, "Файл изменился перед проверкой. Дождитесь окончания записи и проверьте новую версию."
+            try:
+                response = subprocess.run(
+                    [engine, f"--fail-if-cvd-older-than={DATABASE_MAX_AGE}", "--official-db-only=yes",
+                     "--alert-exceeds-max=yes", "--alert-encrypted=yes", "--max-filesize=100M",
+                     "--stdout", "-"],
+                    stdin=source, capture_output=True, text=True, errors="replace",
+                    env=ENGINE_ENV, timeout=180, check=False,
+                )
+            except (FileNotFoundError, PermissionError):
+                return 2, "Не удалось запустить ClamAV. Проверьте его установку и права на запуск."
             result = classify(response.returncode, response.stdout, response.stderr)
             if (stamp(os.fstat(source.fileno())) != stamp(before)
                     or stamp(checked_path(path, stat.S_ISREG).lstat()) != stamp(before)):
-                return 2, "Файл изменился во время проверки. Прежний результат к этой версии не относится."
+                return 2, "Файл изменился во время проверки. Дождитесь завершения записи и проверьте актуальную версию."
             return result
     except FileNotFoundError:
-        return 2, "Файл исчез до завершения проверки."
+        return 2, "Файл исчез до завершения проверки. Если он появится снова, проверьте его заново."
     except PermissionError:
-        return 2, "Текущих прав недостаточно для доступа к файлу."
+        return 2, "Текущих прав недостаточно для чтения файла. Проверьте права доступа и повторите попытку."
     except subprocess.TimeoutExpired:
-        return 2, "ClamAV не завершил проверку за три минуты."
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        return 2, str(error)
+        return 2, "ClamAV не завершил проверку за три минуты. Повторите проверку, когда система освободится."
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return 2, "Проверку завершить не удалось. Причина не установлена. Проверьте доступность файла и состояние ClamAV, затем повторите попытку."
 
 
 def play_threat_sound(terminal=None, pause=time.sleep):
@@ -172,14 +181,16 @@ def play_threat_sound(terminal=None, pause=time.sleep):
 def report(path, result):
     code, detail = result
     print(f"{LABELS[code]} - {str(path)!r}", flush=True)
-    if detail:
-        print(repr(detail)[1:-1], flush=True)
     if code == 0:
         print("Открывайте файл, только если доверяете источнику. Проверка не гарантирует безопасность.", flush=True)
-    else:
-        print("Не открывайте файл, пока не выясните причину обнаружения или ошибки проверки.", flush=True)
-    if code == 1:
+    elif code == 1:
+        print(f"Имя угрозы: {detail}" if detail else "Имя угрозы недоступно для этого файла.", flush=True)
+        print("Не открывайте файл. Проверьте предупреждение ClamAV или обратитесь к администратору.", flush=True)
         play_threat_sound()
+    else:
+        if detail:
+            print(repr(detail)[1:-1], flush=True)
+        print("Оставьте файл закрытым до повторной проверки.", flush=True)
     return code
 
 
@@ -231,7 +242,7 @@ def watch(engine, directories, include_existing):
                             except (OSError, ValueError, RuntimeError):
                                 current = None
                             if current != version:
-                                result = (2, "Файл изменился или исчез до вывода результата.")
+                                result = (2, "Файл изменился или исчез до вывода результата. Дождитесь завершения записи и проверьте актуальную версию.")
                         if not reported or result[0] != 2:
                             report(path, result)
                         retry_at = time.monotonic() + 60 if result[0] == 2 else float("inf")
@@ -247,14 +258,14 @@ def watch(engine, directories, include_existing):
                                     print("Не удалось сохранить состояние наблюдения. После перезапуска Odyssey может проверить файлы повторно.", file=sys.stderr)
                                     cache_warned = True
                 unavailable.discard(directory)
-            except (OSError, ValueError, RuntimeError) as error:
+            except (OSError, ValueError, RuntimeError):
                 if directory not in unavailable:
-                    print(f"Папка недоступна: {str(directory)!r}: {str(error)!r}", file=sys.stderr)
+                    print(f"Папка недоступна: {str(directory)!r}. Проверьте путь и права на чтение.", file=sys.stderr)
                 unavailable.add(directory)
                 seen.update(path for path in observed if path.parent == directory)
         for path in observed.keys() - seen:
             if not observed[path][2]:
-                report(path, (2, "Файл исчез до начала проверки."))
+                report(path, (2, "Файл исчез до начала проверки. Если он появится снова, проверьте его заново."))
             del observed[path]
         time.sleep(2)
 
@@ -336,7 +347,7 @@ def main(argv=None):
                 print(f"Проверяем: {str(path)!r}", flush=True)
                 results.add(report(path, scan_file(engine, path, version)))
             if not results:
-                return report(args.path, (2, "В указанной папке нет обычных файлов для проверки."))
+                return report(args.path, (2, "В папке нет обычных файлов для проверки. Выберите файл или другую папку."))
             return 1 if 1 in results else max(results)
         else:
             print(f"Проверяем: {str(args.path)!r}", flush=True)

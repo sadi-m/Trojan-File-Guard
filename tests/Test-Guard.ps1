@@ -31,7 +31,33 @@ foreach ($case in $cases) {
     $scan = @{ ExitCode = $case.Code; Output = $case.Output; Errors = $case.Errors }
     Assert-Equal (Get-FileVerdict $scan $filePath) $case.Expected $case.Name
 }
-Assert-Equal (Get-DefenderFailure @{ Output = 'Scan failed, hr=0x80070005'; Errors = ''; ExitCode = 2 }) 'Defender сообщил об ошибке доступа.' 'Explicit Defender failure reason'
+Assert-Equal (Get-DefenderFailure @{ Output = 'Scan failed, hr=0x80070005'; Errors = ''; ExitCode = 2 }) 'Defender сообщил об ошибке доступа. Проверьте права на чтение файла и повторите проверку.' 'Explicit Defender failure reason'
+Assert-Equal ((Get-DefenderFailure @{ Output = 'Unfamiliar output C:\Other\skipped.txt'; Errors = ''; ExitCode = 2 }) -match 'Причина не установлена' ) $true 'Unknown failure remains unknown'
+Assert-Equal ((Get-DefenderFailure @{ Output = 'Unfamiliar output C:\Other\private.txt'; Errors = ''; ExitCode = 2 }) -match 'private.txt') $false 'Unrelated path stays out of failure details'
+
+$named = @"
+============LIST OF DETECTED THREATS============
+------------ Threat information ------------
+Threat     : Test:Win32/Odyssey.First!X
+Resources  : 1 total
+    file   : C:\Other\private.txt
+------------ Threat information ------------
+Threat     : Test:Win32/Odyssey.Sample!X
+Resources  : 2 total
+    file   : $filePath
+    file   : $filePath
+------------ Threat information ------------
+Threat     : http://private.invalid/a
+Resources  : 1 total
+    file   : $filePath
+================================================
+"@
+$names = @(Get-DefenderThreatNames $named $filePath)
+Assert-Equal ($names -join ',') 'Test:Win32/Odyssey.Sample!X' 'Only deduplicated names linked to the requested file are returned'
+Assert-Equal (Get-FileVerdict @{ Output = $named; ExitCode = 2; Errors = '' } $filePath) 'Threat' 'Defender resources confirm detection'
+Assert-Equal @(Get-DefenderThreatNames $threat $filePath).Count 0 'A detection count alone does not provide a name'
+Assert-Equal @(Get-DefenderThreatNames ($named.Replace($filePath, "$filePath.bak")) $filePath).Count 0 'Different path is not a match'
+Assert-Equal @(Get-DefenderThreatNames ($named.Replace('Resources  : 2 total', 'Resources unknown')) $filePath).Count 0 'Files outside a recognized resources listing are not attributed'
 
 $soundSetting = $env:ODYSSEY_NO_SOUND
 try {
