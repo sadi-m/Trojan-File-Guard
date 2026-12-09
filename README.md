@@ -10,6 +10,8 @@ Project maintainer **sadi-m**.
 
 ## What's new
 
+Odyssey plays three short tones on confirmed file detections in watch and one-off scan modes. The alert is on by default and can be disabled for the current terminal session.
+
 The Windows and Linux menus, scan results, and process observer now use Russian by default. Command names, flags, exit codes, and the original engine diagnostics are unchanged.
 
 Watch mode now checks completed files that arrived while Odyssey was stopped. It remembers recently reported versions locally, checks the file version again before reporting, and explains common reasons a scan could not be verified.
@@ -75,6 +77,8 @@ The first sample establishes a baseline. The observer can miss short-lived proce
 - **Threat detected.** The engine explicitly reported a detection. Leave the file unopened while you investigate.
 - **Could not verify.** The file may be incomplete, unavailable or changed, or the engine may have returned an error or an unknown response. Leave it unopened until you know why verification failed.
 
+On Windows, the alert uses the system console tone. On Linux, it sends a bell to the terminal on standard error when it is a terminal. Some terminals mute the bell or show a visual alert instead. Scan failures, clean results, CPU warnings and system scans without a confirmed new detection produce no Odyssey tone. To mute it, set `$env:ODYSSEY_NO_SOUND = '1'` in PowerShell before starting Odyssey, or prefix the Linux command with `ODYSSEY_NO_SOUND=1`.
+
 Watch mode polls the immediate contents of the chosen folders, including files already present at launch. It skips common temporary download extensions, postpones final filenames with a matching partial-download sibling, and waits at least five seconds without observed changes before submitting a file. Once a temporary file is renamed to its final path, the final file is considered for scanning. Windows holds the file open without sharing write or delete access while Defender scans. Linux checks the opened file and its path before and after ClamAV scans. Both check the observed version again before reporting a detection or no detections. If it changed or disappeared, Odyssey discards that result. The next observed version can be scanned separately.
 
 The local watch state stores up to 8,192 digests of file paths and version metadata, with report times for up to seven days. It stores no plaintext filenames, file contents, or scan transcripts. State is under `%LOCALAPPDATA%\Odyssey Saadi` on Windows and `$XDG_STATE_HOME/odyssey-saadi` (default `~/.local/state/odyssey-saadi`) on Linux. Unverified results are retried and are not saved as completed scans. A renamed file can be checked again at its new path. Run with `-IncludeExisting` or `--include-existing` to recheck recently reported versions.
@@ -106,3 +110,5 @@ Run ` .\tests\Test-Observe.ps1 -Live ` on Windows for ancestry, CPU and startup 
 **Наблюдение за процессом.** В Windows запустите ` .\Observe.ps1 -TargetPid 1234 `, в Linux — `python3 observe.py --pid 1234`. Подставьте PID программы вместо `1234`. Odyssey показывает дочерние процессы, предупреждает о длительной загрузке процессора и отдельно сообщает об изменениях автозагрузки.
 
 Нажмите **Ctrl+C**, чтобы остановить наблюдение. «Проверено без обнаружений» означает, что движок не обнаружил угроз в проверенном содержимом. Открывайте файл, только если доверяете источнику. При обнаружении угрозы или ошибке проверки оставьте файл закрытым до выяснения причины.
+
+При подтверждённом обнаружении угрозы в файле Odyssey подаёт три коротких звуковых сигнала. В Linux слышимость зависит от настройки звонка терминала. Чтобы отключить звук, перед запуском задайте в PowerShell `$env:ODYSSEY_NO_SOUND = '1'` или запустите в Linux `ODYSSEY_NO_SOUND=1 python3 odyssey.py`.

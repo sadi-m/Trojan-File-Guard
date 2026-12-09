@@ -67,8 +67,9 @@ function Get-FileVerdict {
     param($Scan, [string]$FilePath)
 
     $lines = @($Scan.Output -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    if ($lines -match '^(?:-\s*)?Scan result:\s+[1-9]\d*\s+threats? found\.?$' -or
-        ($lines -contains 'LIST OF DETECTED THREATS' -and $lines -match '^Threat\s*:\s*\S')) {
+    if ($Scan.ExitCode -in @(0, 2) -and [string]::IsNullOrWhiteSpace($Scan.Errors) -and
+        ($lines -match '^(?:-\s*)?Scan result:\s+[1-9]\d*\s+threats? found\.?$' -or
+         ($lines -contains 'LIST OF DETECTED THREATS' -and $lines -match '^Threat\s*:\s*\S'))) {
         return 'Threat'
     }
     # Accept only the complete observed response for this exact path. Unknown output stays unknown.
@@ -209,6 +210,22 @@ function Confirm-GuardResult([string]$FilePath, $Result) {
     return $Result
 }
 
+function Invoke-ThreatSound {
+    param(
+        [scriptblock]$PlayTone = { [Console]::Beep(880, 120) },
+        [scriptblock]$Pause = { Start-Sleep -Milliseconds 100 }
+    )
+    if ($env:ODYSSEY_NO_SOUND -eq '1') { return }
+    try {
+        for ($tone = 0; $tone -lt 3; $tone++) {
+            if ($tone -gt 0) { [void](& $Pause) }
+            [void](& $PlayTone)
+        }
+    } catch {
+        # Audio availability does not affect the scan result.
+    }
+}
+
 function Show-FileResult($FilePath, $Result) {
     $now = Get-Date -Format 'HH:mm:ss'
     switch ($Result.Verdict) {
@@ -222,6 +239,7 @@ function Show-FileResult($FilePath, $Result) {
         Write-Host 'Не открывайте файл, пока не выясните причину обнаружения или ошибки проверки.'
         Write-Host $Result.Detail
     }
+    if ($Result.Verdict -eq 'Threat') { Invoke-ThreatSound }
 }
 
 function Get-DownloadsFolder {

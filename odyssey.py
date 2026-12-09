@@ -45,7 +45,7 @@ def engine_status(engine):
 def classify(code, output, errors):
     signatures = re.findall(r"^stdin: (\S+) FOUND$", output, re.MULTILINE)
     coverage_alerts = ("Heuristics.Limits.", "Heuristics.Encrypted.", "Heuristics.Broken.")
-    if code == 1 and any(not name.startswith(coverage_alerts) for name in signatures):
+    if code == 1 and not errors.strip() and any(not name.startswith(coverage_alerts) for name in signatures):
         return 1, ", ".join(signatures)
     if (code == 0 and not errors.strip() and "stdin: OK" in output.splitlines()
             and re.search(r"^Scanned files:[ \t]+[1-9]\d*[ \t]*$", output, re.MULTILINE)
@@ -152,6 +152,23 @@ def scan_file(engine, path, expected=None):
         return 2, str(error)
 
 
+def play_threat_sound(terminal=None, pause=time.sleep):
+    if os.environ.get("ODYSSEY_NO_SOUND") == "1":
+        return
+    terminal = sys.stderr if terminal is None else terminal
+    try:
+        if not terminal.isatty():
+            return
+        for tone in range(3):
+            if tone:
+                pause(0.16)
+            terminal.write("\a")
+            terminal.flush()
+    except (OSError, ValueError):
+        # A closed or unavailable terminal must not affect the scan result.
+        pass
+
+
 def report(path, result):
     code, detail = result
     print(f"{LABELS[code]} - {str(path)!r}", flush=True)
@@ -161,6 +178,8 @@ def report(path, result):
         print("Открывайте файл, только если доверяете источнику. Проверка не гарантирует безопасность.", flush=True)
     else:
         print("Не открывайте файл, пока не выясните причину обнаружения или ошибки проверки.", flush=True)
+    if code == 1:
+        play_threat_sound()
     return code
 
 

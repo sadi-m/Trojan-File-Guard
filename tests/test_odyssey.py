@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import os
 from pathlib import Path
 import subprocess
@@ -20,6 +22,7 @@ class ClamAVResults(unittest.TestCase):
             (0, clean, "read error", 2),
             (0, clean + "WARNING: skipped", "", 2),
             (1, "stdin: Test.SyntheticLabel FOUND\n", "", 1),
+            (1, "stdin: Test.SyntheticLabel FOUND\n", "scanner error", 2),
             (1, "stdin: Heuristics.Limits.Exceeded FOUND\n", "", 2),
             (1, "stdin: Heuristics.Encrypted.Zip FOUND\n", "", 2),
             (1, "", "", 2),
@@ -28,6 +31,28 @@ class ClamAVResults(unittest.TestCase):
         ]:
             with self.subTest(code=code, output=output, errors=errors):
                 self.assertEqual(odyssey.classify(code, output, errors)[0], expected)
+
+    def test_terminal_sound_is_three_pulses_and_optional(self):
+        terminal = StringIO()
+        pauses = []
+        with patch.object(terminal, "isatty", return_value=True), patch.dict(os.environ, ODYSSEY_NO_SOUND="0"):
+            odyssey.play_threat_sound(terminal, pauses.append)
+        self.assertEqual(terminal.getvalue(), "\a\a\a")
+        self.assertEqual(pauses, [0.16, 0.16])
+        terminal = StringIO()
+        odyssey.play_threat_sound(terminal, pauses.append)
+        with patch.object(terminal, "isatty", return_value=True), patch.dict(os.environ, ODYSSEY_NO_SOUND="1"):
+            odyssey.play_threat_sound(terminal, pauses.append)
+        self.assertEqual(terminal.getvalue(), "")
+        self.assertEqual(pauses, [0.16, 0.16])
+
+    def test_sound_requested_only_for_confirmed_threat(self):
+        output = StringIO()
+        with patch.object(odyssey, "play_threat_sound") as sound, redirect_stdout(output):
+            for result in ((0, ""), (2, "Тайм-аут"), (2, "Версия изменилась"), (1, "Test.SyntheticLabel")):
+                self.assertEqual(odyssey.report(Path("example.txt"), result), result[0])
+        sound.assert_called_once_with()
+        self.assertNotIn("\a", output.getvalue())
 
     def test_status_rejects_missing_database(self):
         response = subprocess.CompletedProcess([], 0, "ClamAV 1.4.4\n", "")

@@ -16,6 +16,8 @@ $cases = @(
     @{ Name = 'Exact file and successful output'; Code = 0; Output = $clean; Errors = ''; Expected = 'NoDetection' }
     @{ Name = 'Detection with code 2'; Code = 2; Output = $threat; Errors = ''; Expected = 'Threat' }
     @{ Name = 'Detection with code 0'; Code = 0; Output = $threat; Errors = ''; Expected = 'Threat' }
+    @{ Name = 'Unconfirmed exit with detection text'; Code = 9; Output = $threat; Errors = ''; Expected = 'Unknown' }
+    @{ Name = 'Scanner error with detection text'; Code = 2; Output = $threat; Errors = 'access denied'; Expected = 'Unknown' }
     @{ Name = 'Code 0 alone'; Code = 0; Output = ''; Errors = ''; Expected = 'Unknown' }
     @{ Name = 'Code 2 alone'; Code = 2; Output = ''; Errors = ''; Expected = 'Unknown' }
     @{ Name = 'No stage completion'; Code = 0; Output = "Scanning $filePath found no threats."; Errors = ''; Expected = 'Unknown' }
@@ -30,6 +32,27 @@ foreach ($case in $cases) {
     Assert-Equal (Get-FileVerdict $scan $filePath) $case.Expected $case.Name
 }
 Assert-Equal (Get-DefenderFailure @{ Output = 'Scan failed, hr=0x80070005'; Errors = ''; ExitCode = 2 }) 'Defender сообщил об ошибке доступа.' 'Explicit Defender failure reason'
+
+$soundSetting = $env:ODYSSEY_NO_SOUND
+try {
+    $env:ODYSSEY_NO_SOUND = '0'
+    $played = New-Object 'System.Collections.Generic.List[string]'
+    Invoke-ThreatSound -PlayTone { $played.Add('tone') } -Pause { $played.Add('pause') }
+    Assert-Equal ($played -join ',') 'tone,pause,tone,pause,tone' 'Three short tones separated by pauses'
+    $env:ODYSSEY_NO_SOUND = '1'
+    $played.Clear()
+    Invoke-ThreatSound -PlayTone { $played.Add('tone') } -Pause { $played.Add('pause') }
+    Assert-Equal $played.Count 0 'Mute setting suppresses all tones'
+} finally { $env:ODYSSEY_NO_SOUND = $soundSetting }
+
+& {
+    $calls = New-Object 'System.Collections.Generic.List[string]'
+    function Invoke-ThreatSound { $calls.Add('alert') }
+    foreach ($case in @('NoDetection', 'Retry', 'Unknown', 'Threat')) {
+        Show-FileResult $filePath @{ Verdict = $case; Detail = 'Подставной результат.' } 6>$null
+    }
+    Assert-Equal $calls.Count 1 'Only the confirmed threat requests audio'
+}
 
 $state = Join-Path ([IO.Path]::GetTempPath()) "odyssey-cache-$([guid]::NewGuid()).txt"
 try {
