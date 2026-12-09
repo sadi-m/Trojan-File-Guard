@@ -32,7 +32,7 @@ class ClamAVResults(unittest.TestCase):
     def test_status_rejects_missing_database(self):
         response = subprocess.CompletedProcess([], 0, "ClamAV 1.4.4\n", "")
         with patch.object(odyssey.subprocess, "run", return_value=response):
-            with self.assertRaisesRegex(ValueError, "signature database"):
+            with self.assertRaisesRegex(ValueError, "базе сигнатур"):
                 odyssey.engine_status("clamscan")
 
     def test_persistent_state_contains_no_names_and_rejects_expired_entries(self):
@@ -100,7 +100,7 @@ class ClamAVResults(unittest.TestCase):
                 deadline = time.monotonic() + 40
                 while time.monotonic() < deadline and process.poll() is None:
                     output = log.read_text(encoding="utf-8")
-                    if any(line.startswith("Scanned, no detections") and filename in line for line in output.splitlines()):
+                    if any(line.startswith("Проверено без обнаружений") and filename in line for line in output.splitlines()):
                         return output
                     time.sleep(0.25)
                 self.fail(log.read_text(encoding="utf-8"))

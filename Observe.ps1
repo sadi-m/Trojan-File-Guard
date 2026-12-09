@@ -94,11 +94,11 @@ function Get-CpuReading($Previous, [int]$ProcessId, [long]$Birth, $Clock) {
     $total = Get-ProcessCpuSeconds $ProcessId $Birth
     $reading = Measure-ProcessCpu $Previous $total $Clock.Elapsed.TotalSeconds
     if ($reading.Unavailable -and !$Previous.Unavailable) {
-        Write-Warning "CPU usage is unavailable for PID $ProcessId."
+        Write-Warning "Данные о загрузке процессора для PID $ProcessId недоступны."
     }
     if ($reading.Warn) {
         $percent = [Math]::Round($reading.Percent)
-        Write-Warning "High CPU usage detected for PID $ProcessId ($percent% of one logical CPU in the latest interval). Review this process in Task Manager before deciding whether to stop it. This is a performance warning."
+        Write-Warning "Высокая загрузка процессора у PID $ProcessId ($percent% одного логического ядра за последний интервал). Проверьте процесс в Диспетчере задач. Это предупреждение о производительности."
     }
     return $reading
 }
@@ -129,9 +129,9 @@ function Get-RunSnapshot($Source) {
 
 function Get-StartupFolderSnapshot([string]$Folder) {
     $snapshot = @{}
-    if ($Folder -notmatch '^[A-Za-z]:\\') { throw 'Startup folder is not local.' }
+    if ($Folder -notmatch '^[A-Za-z]:\\') { throw 'Папка автозагрузки не является локальной.' }
     $drive = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Folder))
-    if ($drive.DriveType -notin @('Fixed', 'Removable')) { throw 'Startup folder is not on a local drive.' }
+    if ($drive.DriveType -notin @('Fixed', 'Removable')) { throw 'Папка автозагрузки находится на нелокальном диске.' }
     # Check ancestors top-down before listing the folder. A missing folder is an empty source.
     $ancestors = New-Object 'System.Collections.Generic.Stack[string]'
     $directory = New-Object IO.DirectoryInfo $Folder
@@ -144,7 +144,7 @@ function Get-StartupFolderSnapshot([string]$Folder) {
         try { $item = Get-Item -LiteralPath $path -Force }
         catch [System.Management.Automation.ItemNotFoundException] { return $snapshot }
         if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'Startup folder contains a symbolic link or mount point.'
+            throw 'Путь к папке автозагрузки содержит символическую ссылку или точку подключения.'
         }
     }
     foreach ($file in Get-ChildItem -LiteralPath $Folder -Force -File) {
@@ -165,7 +165,8 @@ function Get-StartupSources {
     }
     foreach ($name in @('Startup', 'CommonStartup')) {
         $folder = [Environment]::GetFolderPath($name, 'DoNotVerify')
-        @{ Label = "$name folder"; Folder = $folder }
+        $label = if ($name -eq 'Startup') { 'Папка автозагрузки пользователя' } else { 'Общая папка автозагрузки' }
+        @{ Label = $label; Folder = $folder }
     }
 }
 
@@ -181,7 +182,7 @@ function Get-StartupChanges($Previous, $Current) {
 
 function Start-Observation([int]$Root, [int]$PollMilliseconds) {
     $processes = Get-ProcessSnapshot
-    if (!$processes.ContainsKey($Root)) { throw 'The selected process is unavailable or has already exited.' }
+    if (!$processes.ContainsKey($Root)) { throw 'Выбранный процесс недоступен или уже завершился.' }
     $rootBirth = $processes[$Root].Birth
     $seen = @{}
     $cpu = @{}
@@ -196,9 +197,10 @@ function Start-Observation([int]$Root, [int]$PollMilliseconds) {
     $previous = @{}
     $unavailable = @{}
     $processUnavailable = $false
+    $actions = @{ added = 'запись добавлена'; changed = 'запись изменена'; removed = 'запись удалена' }
 
-    Write-Host "Observing PID $Root and Windows startup entries. Press Ctrl+C to stop."
-    Write-Host 'Startup changes are reported independently of the selected process.'
+    Write-Host "Наблюдаем за PID $Root и автозагрузкой Windows. Для остановки нажмите Ctrl+C."
+    Write-Host 'Изменения автозагрузки показываются отдельно от активности выбранного процесса.'
     while ($true) {
         foreach ($source in $sources) {
             $label = $source.Label
@@ -206,7 +208,7 @@ function Start-Observation([int]$Root, [int]$PollMilliseconds) {
                 if ($source.ContainsKey('Folder')) { $snapshot = Get-StartupFolderSnapshot $source.Folder }
                 else { $snapshot = Get-RunSnapshot $source }
             } catch {
-                if (!$unavailable.ContainsKey($label)) { Write-Warning "$label is unavailable. Changes during this gap may be missed." }
+                if (!$unavailable.ContainsKey($label)) { Write-Warning "Источник «$label» недоступен. Изменения за это время могут быть пропущены." }
                 $unavailable[$label] = $true
                 continue
             }
@@ -214,7 +216,7 @@ function Start-Observation([int]$Root, [int]$PollMilliseconds) {
             if ($previous.ContainsKey($label)) {
                 foreach ($change in Get-StartupChanges $previous[$label] $snapshot) {
                     $name = ConvertTo-Json -Compress -InputObject $change.Name
-                    Write-Host "Startup $($change.Action) in ${label}: $name. Review because entries can affect login."
+                    Write-Host "Автозагрузка — $($actions[$change.Action]) ($label): $name. Запись может влиять на запуск программ при входе в систему."
                 }
             }
             $previous[$label] = $snapshot
@@ -227,7 +229,7 @@ function Start-Observation([int]$Root, [int]$PollMilliseconds) {
             $processUnavailable = $false
         } catch {
             if (!$processUnavailable) {
-                Write-Warning 'Process inventory and CPU readings are unavailable. Ancestry changes during this gap may be missed.'
+                Write-Warning 'Список процессов и данные о загрузке процессора недоступны. Новые дочерние процессы могут быть пропущены.'
                 foreach ($reading in $cpu.Values) {
                     $reading.Total = $null
                     $reading.Unavailable = $true
@@ -239,7 +241,7 @@ function Start-Observation([int]$Root, [int]$PollMilliseconds) {
         if (!$processes.ContainsKey($Root) -or $processes[$Root].Birth -ne $rootBirth) {
             $rootBirth = $null
             $cpu.Clear()
-            Write-Host 'Selected process exited or became unavailable. Continuing to observe startup entries only.'
+            Write-Host 'Выбранный процесс завершился или стал недоступен. Продолжаем наблюдение за автозагрузкой.'
             continue
         }
         $current = @{}
@@ -249,7 +251,7 @@ function Start-Observation([int]$Root, [int]$PollMilliseconds) {
             $currentCpu[$child.Key] = Get-CpuReading $cpu[$child.Key] $child.ProcessId $child.Birth $clock
             if (!$seen.ContainsKey($child.Key)) {
                 $name = ConvertTo-Json -Compress -InputObject $child.Name
-                Write-Host "Observed descendant PID $($child.ProcessId) (parent $($child.Parent)): $name. Review unexpected processes; spawning a helper can be normal."
+                Write-Host "Замечен дочерний процесс PID $($child.ProcessId) (родительский PID $($child.Parent)): $name. Проверьте незнакомые процессы. Программы могут запускать вспомогательные процессы."
             }
         }
         $seen = $current
@@ -260,8 +262,8 @@ function Start-Observation([int]$Root, [int]$PollMilliseconds) {
 if ($MyInvocation.InvocationName -eq '.') { return }
 try { Start-Observation $TargetPid $IntervalMilliseconds }
 catch {
-    Write-Warning "Could not observe: $($_.Exception.Message)"
+    Write-Warning "Не удалось начать или продолжить наблюдение: $($_.Exception.Message)"
     exit 2
 } finally {
-    [Console]::WriteLine('Stopped')
+    [Console]::WriteLine('Наблюдение остановлено')
 }

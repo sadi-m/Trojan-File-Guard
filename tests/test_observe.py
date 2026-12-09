@@ -98,18 +98,18 @@ class ObservationTests(unittest.TestCase):
                 observer = subprocess.Popen(command, env=dict(os.environ, XDG_CONFIG_HOME=folder),
                                             stdout=output, stderr=subprocess.STDOUT)
                 try:
-                    wait_for("Press Ctrl+C to stop.")
+                    wait_for("Для остановки нажмите Ctrl+C.")
                     time.sleep(0.5)
                     (startup / "demo.desktop").write_text("Harmless placeholder", encoding="utf-8")
                     with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"]) as child:
                         try:
-                            wait_for(f"Observed descendant PID {child.pid}")
-                            wait_for("XDG autostart added: 'demo.desktop'")
+                            wait_for(f"Замечен дочерний процесс PID {child.pid}")
+                            wait_for("Автозапуск XDG — запись добавлена: 'demo.desktop'")
                         finally:
                             child.terminate()
                     observer.send_signal(signal.SIGINT)
                     self.assertEqual(observer.wait(timeout=5), 130)
-                    self.assertIn("Stopped", log.read_text(encoding="utf-8"))
+                    self.assertIn("Наблюдение остановлено", log.read_text(encoding="utf-8"))
                 finally:
                     if observer.poll() is None:
                         observer.terminate()

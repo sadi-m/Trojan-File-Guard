@@ -19,7 +19,7 @@ import time
 DATABASE_MAX_AGE = 7
 MAX_FILE_BYTES = 100 * 1024 * 1024
 TEMP_SUFFIXES = {".crdownload", ".part", ".partial", ".tmp", ".download", ".filepart"}
-LABELS = {0: "Scanned, no detections", 1: "Threat detected", 2: "Could not verify"}
+LABELS = {0: "Проверено без обнаружений", 1: "Обнаружена угроза", 2: "Не удалось проверить"}
 ENGINE_ENV = dict(os.environ, LC_ALL="C")
 STATE_LIMIT = 8192
 STATE_TTL = 7 * 86400
@@ -33,13 +33,13 @@ def engine_status(engine):
     version = response.stdout.strip()
     fields = version.split("/", 2)
     if len(fields) != 3 or not fields[0].startswith("ClamAV ") or not fields[1].isdigit():
-        raise ValueError(f"No usable signature database information: {version!r}")
+        raise ValueError(f"Нет данных о пригодной базе сигнатур: {version!r}")
     updated = datetime.strptime(fields[2], "%a %b %d %H:%M:%S %Y")
     age = datetime.now() - updated
     print(version)
     if age < -timedelta(days=1) or age >= timedelta(days=DATABASE_MAX_AGE):
-        raise ValueError("Signature date is inconsistent or the database is out of date.")
-    print(f"Signature database is less than {DATABASE_MAX_AGE} days old.")
+        raise ValueError("Дата обновления базы некорректна или сигнатуры устарели.")
+    print(f"База сигнатур обновлялась менее {DATABASE_MAX_AGE} дней назад.")
 
 
 def classify(code, output, errors):
@@ -52,17 +52,17 @@ def classify(code, output, errors):
             and not re.search(r"error|warning|skipped", output, re.IGNORECASE)):
         return 0, ""
     for prefix, reason in zip(coverage_alerts, (
-        "ClamAV reached a scan limit.", "ClamAV reported encrypted content.",
-        "ClamAV reported damaged or unreadable content.",
+        "ClamAV достиг лимита проверки.", "ClamAV обнаружил зашифрованное содержимое.",
+        "ClamAV обнаружил повреждённое или нечитаемое содержимое.",
     )):
         if any(name.startswith(prefix) for name in signatures):
             return 2, reason
     diagnostic = errors + "\n" + output
     if re.search(r"database|signature|\bCVD\b|libclamav error.*load", diagnostic, re.IGNORECASE):
-        return 2, "ClamAV could not use its signature database. Run Odyssey status and check FreshClam."
+        return 2, "ClamAV не смог использовать базу сигнатур. Выполните команду status и проверьте FreshClam."
     if re.search(r"permission denied|access denied", diagnostic, re.IGNORECASE):
-        return 2, "ClamAV reported a permissions error."
-    return 2, f"ClamAV did not confirm a complete scan (exit code {code})."
+        return 2, "ClamAV сообщил об ошибке доступа."
+    return 2, f"ClamAV не подтвердил полную проверку (код завершения {code})."
 
 
 def stamp(info):
@@ -111,7 +111,7 @@ def save_state(path, entries):
 def checked_path(value, match_type):
     path = Path(os.path.abspath(value))
     if path.resolve(strict=True) != path or not match_type(path.lstat().st_mode):
-        raise ValueError(f"Select a regular path without symbolic links: {str(path)!r}")
+        raise ValueError(f"Укажите обычный файл или папку без символических ссылок: {str(path)!r}")
     return path
 
 
@@ -123,13 +123,13 @@ def scan_file(engine, path, expected=None):
         with os.fdopen(fd, "rb") as source:
             before = os.fstat(source.fileno())
             if not stat.S_ISREG(before.st_mode):
-                return 2, "The path no longer points to a regular file."
+                return 2, "По указанному пути больше нет обычного файла."
             if before.st_size == 0:
-                return 2, "The file is empty. ClamAV did not scan content."
+                return 2, "Файл пуст. ClamAV не проверял содержимое."
             if before.st_size > MAX_FILE_BYTES:
-                return 2, "The file exceeds Odyssey's 100 MiB ClamAV limit."
+                return 2, "Размер файла превышает лимит Odyssey для ClamAV (100 МиБ)."
             if expected is not None and stamp(before) != expected:
-                return 2, "File changed before scanning."
+                return 2, "Файл изменился перед проверкой."
             response = subprocess.run(
                 [engine, f"--fail-if-cvd-older-than={DATABASE_MAX_AGE}", "--official-db-only=yes",
                  "--alert-exceeds-max=yes", "--alert-encrypted=yes", "--max-filesize=100M",
@@ -140,14 +140,14 @@ def scan_file(engine, path, expected=None):
             result = classify(response.returncode, response.stdout, response.stderr)
             if (stamp(os.fstat(source.fileno())) != stamp(before)
                     or stamp(checked_path(path, stat.S_ISREG).lstat()) != stamp(before)):
-                return 2, "The file changed during scanning. The earlier result is not valid for this version."
+                return 2, "Файл изменился во время проверки. Прежний результат к этой версии не относится."
             return result
     except FileNotFoundError:
-        return 2, "The file disappeared before verification finished."
+        return 2, "Файл исчез до завершения проверки."
     except PermissionError:
-        return 2, "The file could not be opened with your current permissions."
+        return 2, "Текущих прав недостаточно для доступа к файлу."
     except subprocess.TimeoutExpired:
-        return 2, "ClamAV did not finish within three minutes."
+        return 2, "ClamAV не завершил проверку за три минуты."
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         return 2, str(error)
 
@@ -156,11 +156,11 @@ def report(path, result):
     code, detail = result
     print(f"{LABELS[code]} - {str(path)!r}", flush=True)
     if detail:
-        print(ascii(detail), flush=True)
+        print(repr(detail)[1:-1], flush=True)
     if code == 0:
-        print("Open only if you trust the source. A scan cannot guarantee safety.", flush=True)
+        print("Открывайте файл, только если доверяете источнику. Проверка не гарантирует безопасность.", flush=True)
     else:
-        print("Do not open this file until you know why it was flagged or could not be scanned.", flush=True)
+        print("Не открывайте файл, пока не выясните причину обнаружения или ошибки проверки.", flush=True)
     return code
 
 
@@ -181,8 +181,8 @@ def watch(engine, directories, include_existing):
     cache_path = state_path()
     processed = load_state(cache_path)
     cache_warned = False
-    print("Watching: " + ", ".join(map(str, directories)), flush=True)
-    print("Press Ctrl+C to stop.", flush=True)
+    print("Наблюдаем за папками: " + ", ".join(map(str, directories)), flush=True)
+    print("Чтобы остановить наблюдение, нажмите Ctrl+C.", flush=True)
     while True:
         seen = set()
         for directory in directories:
@@ -204,7 +204,7 @@ def watch(engine, directories, include_existing):
                         observed[path] = (version, float("inf") if covered else now + 5, covered)
                     elif now >= ready:
                         if not reported:
-                            print(f"Checking: {str(path)!r}", flush=True)
+                            print(f"Проверяем: {str(path)!r}", flush=True)
                         result = scan_file(engine, path, version)
                         if result[0] in (0, 1):
                             try:
@@ -212,7 +212,7 @@ def watch(engine, directories, include_existing):
                             except (OSError, ValueError, RuntimeError):
                                 current = None
                             if current != version:
-                                result = (2, "The file changed before its result could be reported.")
+                                result = (2, "Файл изменился или исчез до вывода результата.")
                         if not reported or result[0] != 2:
                             report(path, result)
                         retry_at = time.monotonic() + 60 if result[0] == 2 else float("inf")
@@ -225,29 +225,29 @@ def watch(engine, directories, include_existing):
                                 save_state(cache_path, processed)
                             except OSError:
                                 if not cache_warned:
-                                    print("Local scan state is unavailable. Files may be checked again after restarting.", file=sys.stderr)
+                                    print("Не удалось сохранить состояние наблюдения. После перезапуска Odyssey может проверить файлы повторно.", file=sys.stderr)
                                     cache_warned = True
                 unavailable.discard(directory)
             except (OSError, ValueError, RuntimeError) as error:
                 if directory not in unavailable:
-                    print(f"Folder unavailable: {str(directory)!r}: {str(error)!r}", file=sys.stderr)
+                    print(f"Папка недоступна: {str(directory)!r}: {str(error)!r}", file=sys.stderr)
                 unavailable.add(directory)
                 seen.update(path for path in observed if path.parent == directory)
         for path in observed.keys() - seen:
             if not observed[path][2]:
-                report(path, (2, "File disappeared before scanning."))
+                report(path, (2, "Файл исчез до начала проверки."))
             del observed[path]
         time.sleep(2)
 
 
 def choose_folders():
-    print("Computer protection against trojans")
+    print("Защита компьютера от троянов")
     art = Path(__file__).with_name("assets") / "terminal-banner.txt"
     print(art.read_text(encoding="ascii").rstrip() if shutil.get_terminal_size().columns >= 50 else "ODYSSEY")
     print("Odyssey Saadi | sadi-m")
     folders = []
     while True:
-        value = input("Additional folder path (Enter to start watching Downloads and any extras): ").strip()
+        value = input("Путь к дополнительной папке (Enter без пути — начать наблюдение): ").strip()
         if not value:
             return folders
         folders.append(Path(value).expanduser())
@@ -276,15 +276,15 @@ def downloads_folder():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Odyssey Saadi - Computer protection against trojans")
-    commands = parser.add_subparsers(dest="command")
-    commands.add_parser("status", help="show ClamAV and signature database status")
-    scan = commands.add_parser("scan", help="scan a file or the regular files directly in a directory")
-    scan.add_argument("path", type=Path)
-    watcher = commands.add_parser("watch", help="watch the immediate contents of selected directories")
-    watcher.add_argument("directories", type=Path, nargs="*")
-    watcher.add_argument("--include-existing", action="store_true", help="recheck existing files even if recently reported")
-    watcher.add_argument("--without-downloads", action="store_true", help="watch only the explicitly selected folders")
+    parser = argparse.ArgumentParser(description="Odyssey Saadi — защита компьютера от троянов")
+    commands = parser.add_subparsers(dest="command", title="Команды")
+    commands.add_parser("status", help="показать состояние ClamAV и базы сигнатур")
+    scan = commands.add_parser("scan", help="проверить файл или файлы в указанной папке")
+    scan.add_argument("path", type=Path, metavar="ПУТЬ", help="файл или папка для проверки")
+    watcher = commands.add_parser("watch", help="наблюдать за файлами в выбранных папках")
+    watcher.add_argument("directories", type=Path, nargs="*", metavar="ПАПКА", help="дополнительные папки")
+    watcher.add_argument("--include-existing", action="store_true", help="повторно проверить уже проверенные файлы")
+    watcher.add_argument("--without-downloads", action="store_true", help="наблюдать только за указанными папками")
     args = parser.parse_args(argv)
     try:
         if args.command is None:
@@ -296,10 +296,10 @@ def main(argv=None):
             args.include_existing = False
             args.without_downloads = False
         if not sys.platform.startswith("linux"):
-            raise ValueError("This entry point requires Linux. On Windows, use Start.cmd or Guard.ps1.")
+            raise ValueError("Для этой команды требуется Linux. В Windows запустите Start.cmd или Guard.ps1.")
         engine = shutil.which("clamscan")
         if not engine:
-            raise ValueError("Install ClamAV through your distribution and initialise its signature database.")
+            raise ValueError("Установите ClamAV через менеджер пакетов вашей системы и загрузите базу сигнатур.")
         if args.command == "status":
             engine_status(engine)
             return 0
@@ -308,25 +308,25 @@ def main(argv=None):
             if not args.without_downloads:
                 folders.insert(0, downloads_folder())
             if not folders:
-                raise ValueError("Select at least one folder when using --without-downloads.")
+                raise ValueError("При использовании --without-downloads укажите хотя бы одну папку.")
             directories = tuple(dict.fromkeys(Path(os.path.abspath(path)) for path in folders))
             watch(engine, directories, args.include_existing)
         elif args.path.is_dir():
             results = set()
             for path, version in direct_files(checked_path(args.path, stat.S_ISDIR)):
-                print(f"Checking: {str(path)!r}", flush=True)
+                print(f"Проверяем: {str(path)!r}", flush=True)
                 results.add(report(path, scan_file(engine, path, version)))
             if not results:
-                return report(args.path, (2, "No regular files to scan directly in this directory."))
+                return report(args.path, (2, "В указанной папке нет обычных файлов для проверки."))
             return 1 if 1 in results else max(results)
         else:
-            print(f"Checking: {str(args.path)!r}", flush=True)
+            print(f"Проверяем: {str(args.path)!r}", flush=True)
             return report(args.path, scan_file(engine, args.path))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f"Could not verify: {str(error)!r}", file=sys.stderr)
+        print(f"Не удалось проверить: {str(error)!r}", file=sys.stderr)
         return 2
     except (KeyboardInterrupt, EOFError):
-        print("\nStopped", file=sys.stderr)
+        print("\nНаблюдение остановлено", file=sys.stderr)
         return 130
     return 0
 

@@ -29,7 +29,7 @@ foreach ($case in $cases) {
     $scan = @{ ExitCode = $case.Code; Output = $case.Output; Errors = $case.Errors }
     Assert-Equal (Get-FileVerdict $scan $filePath) $case.Expected $case.Name
 }
-Assert-Equal (Get-DefenderFailure @{ Output = 'Scan failed, hr=0x80070005'; Errors = ''; ExitCode = 2 }) 'Defender reported a permissions error.' 'Explicit Defender failure reason'
+Assert-Equal (Get-DefenderFailure @{ Output = 'Scan failed, hr=0x80070005'; Errors = ''; ExitCode = 2 }) 'Defender сообщил об ошибке доступа.' 'Explicit Defender failure reason'
 
 $state = Join-Path ([IO.Path]::GetTempPath()) "odyssey-cache-$([guid]::NewGuid()).txt"
 try {

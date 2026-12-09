@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only local observation of a Linux process and user autostart entries."""
+"""Наблюдение за процессом Linux и автозапуском пользователя в режиме чтения."""
 
 import argparse
 from dataclasses import dataclass
@@ -55,7 +55,7 @@ def descendants(table, root):
 
 def startup_snapshot(directory):
     if directory.resolve() != directory:
-        raise ValueError("The XDG autostart directory uses a symbolic link.")
+        raise ValueError("Путь к папке автозапуска XDG содержит символическую ссылку.")
     result = {}
     try:
         with os.scandir(directory) as entries:
@@ -108,18 +108,18 @@ def cpu_reading(previous, pid, record, now, ticks_per_second):
     total = ticks / ticks_per_second if ticks is not None and ticks_per_second else None
     reading, warning_percent = measure_cpu(previous, total, now)
     if reading.unavailable and not previous.unavailable:
-        print(f"CPU usage is unavailable for PID {pid}.", flush=True)
+        print(f"Данные о загрузке процессора для PID {pid} недоступны.", flush=True)
     if warning_percent is not None:
-        print(f"High CPU usage detected for PID {pid} ({warning_percent:.0f}% of one logical CPU in the latest interval). "
-              "Review this process in your system monitor before deciding whether to stop it. "
-              "This is a performance warning.", flush=True)
+        print(f"Высокая загрузка процессора у PID {pid} ({warning_percent:.0f}% одного логического ядра за последний интервал). "
+              "Проверьте процесс в системном мониторе. "
+              "Это предупреждение о производительности.", flush=True)
     return reading
 
 
 def observe(pid, interval, directory):
     table = processes()
     if pid not in table:
-        raise ValueError("The selected process is unavailable or has already exited.")
+        raise ValueError("Выбранный процесс недоступен или уже завершился.")
     root_birth = table[pid][1]
     seen = {identity for identity, _, _ in descendants(table, pid)}
     previous = None
@@ -131,9 +131,10 @@ def observe(pid, interval, directory):
     ticks = max(0, ticks)
     first_time = time.monotonic()
     root_identity = (pid, root_birth)
+    actions = {"added": "запись добавлена", "changed": "запись изменена", "removed": "запись удалена"}
 
-    print(f"Observing PID {pid} and user XDG autostart. Press Ctrl+C to stop.", flush=True)
-    print("Autostart changes are reported independently of the selected process.", flush=True)
+    print(f"Наблюдаем за PID {pid} и автозапуском XDG. Для остановки нажмите Ctrl+C.", flush=True)
+    print("Изменения автозапуска показываются отдельно от активности выбранного процесса.", flush=True)
     cpu = {identity: cpu_reading(CpuReading(), identity[0], table[identity[0]], first_time, ticks)
            for identity in seen | {root_identity}}
     while True:
@@ -141,12 +142,12 @@ def observe(pid, interval, directory):
             current = startup_snapshot(directory)
         except (OSError, ValueError, RuntimeError):
             if not warned:
-                print("XDG autostart is unavailable. Changes during this gap may be missed.", flush=True)
+                print("Папка автозапуска XDG недоступна. Изменения за это время могут быть пропущены.", flush=True)
                 warned = True
         else:
             if previous is not None:
                 for action, name in changes(previous, current):
-                    print(f"XDG autostart {action}: {name!r}. Review because entries can affect login.", flush=True)
+                    print(f"Автозапуск XDG — {actions[action]}: {name!r}. Запись может влиять на запуск программ при входе в систему.", flush=True)
             previous = current
             warned = False
 
@@ -157,15 +158,15 @@ def observe(pid, interval, directory):
         if pid not in table or table[pid][1] != root_birth:
             root_birth = None
             cpu.clear()
-            print("Selected process exited or became unavailable. Continuing to observe autostart only.", flush=True)
+            print("Выбранный процесс завершился или стал недоступен. Продолжаем наблюдение за автозапуском.", flush=True)
             continue
         now = time.monotonic()
         current_children = set()
         for identity, parent, name in descendants(table, pid):
             current_children.add(identity)
             if identity not in seen:
-                print(f"Observed descendant PID {identity[0]} (parent {parent}): {name!r}. "
-                      "Review unexpected processes; spawning a helper can be normal.", flush=True)
+                print(f"Замечен дочерний процесс PID {identity[0]} (родительский PID {parent}): {name!r}. "
+                      "Проверьте незнакомые процессы. Программы могут запускать вспомогательные процессы.", flush=True)
         # Bound memory to the visible process tree. A process that leaves and later
         # re-enters the sampled tree may be reported again.
         seen = current_children
@@ -175,22 +176,22 @@ def observe(pid, interval, directory):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pid", type=int, required=True, help="PID of a running program")
-    parser.add_argument("--interval", type=float, default=2, help="polling interval in seconds (0.25 to 60)")
+    parser.add_argument("--pid", type=int, required=True, help="PID запущенной программы")
+    parser.add_argument("--interval", type=float, default=2, help="интервал опроса в секундах (от 0,25 до 60)")
     args = parser.parse_args(argv)
     if args.pid <= 0 or not 0.25 <= args.interval <= 60:
-        parser.error("Select a positive PID and an interval from 0.25 to 60 seconds.")
+        parser.error("Укажите положительный PID и интервал от 0,25 до 60 секунд.")
     if not sys.platform.startswith("linux"):
-        parser.error("This entry point requires Linux. On Windows, use Observe.ps1.")
+        parser.error("Для этой команды требуется Linux. В Windows запустите Observe.ps1.")
     configured = Path(os.environ.get("XDG_CONFIG_HOME") or "")
     config = configured if configured.is_absolute() else Path.home() / ".config"
     try:
         observe(args.pid, args.interval, config / "autostart")
     except KeyboardInterrupt:
-        print("\nStopped", flush=True)
+        print("\nНаблюдение остановлено", flush=True)
         return 130
     except (OSError, ValueError) as error:
-        print(f"Could not observe: {str(error)!r}", file=sys.stderr)
+        print(f"Не удалось начать или продолжить наблюдение: {str(error)!r}", file=sys.stderr)
         return 2
     return 0
 

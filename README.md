@@ -6,7 +6,11 @@
 
 Project maintainer **sadi-m**.
 
+[Инструкция на русском](#инструкция-на-русском)
+
 ## What's new
+
+The Windows and Linux menus, scan results, and process observer now use Russian by default. Command names, flags, exit codes, and the original engine diagnostics are unchanged.
 
 Watch mode now checks completed files that arrived while Odyssey was stopped. It remembers recently reported versions locally, checks the file version again before reporting, and explains common reasons a scan could not be verified.
 
@@ -15,7 +19,7 @@ The optional [process observer](#observe-a-running-program) reports new descenda
 ## Windows
 
 1. Download the ZIP from **Code → Download ZIP** and extract it. Windows PowerShell 5.1 and Microsoft Defender Antivirus are required. If the trusted archive was marked as downloaded, open its properties, select **Unblock** if present, and then extract it.
-2. Double-click `Start.cmd` or run it from a terminal. Press Enter to choose **Watch incoming files**. Enter each additional folder path on a separate line, then press Enter on a blank line to start watching Downloads and the folders you added.
+2. Double-click `Start.cmd` or run it from a terminal. Press Enter to choose **Наблюдать за загрузками** (Watch incoming files). Enter each additional folder path on a separate line, then press Enter on a blank line to start watching Downloads and the folders you added.
 3. Keep the terminal open. Press **Ctrl+C** or close the window to stop. Delete the extracted folder to remove Odyssey.
 
 `Start.cmd` applies `RemoteSigned` to its own PowerShell process. If organization policy blocks the script, that policy still applies. Start without elevation. If Defender refuses a scan for lack of permissions, open Windows PowerShell as an administrator and repeat that operation. Odyssey never elevates itself.
@@ -92,3 +96,13 @@ For system scans, check **Windows Security → Virus & threat protection → Pro
 On Windows, run ` .\tests\Test-Guard.ps1 ` for mocked result tests or add `-Live` to scan a harmless temporary text file with Defender. For Linux logic, run `python3 -m unittest discover -s tests`. To verify an installed Linux engine, run `status` and scan a harmless text file with current ClamAV signatures. [ClamAV scanner manual](https://manpages.debian.org/unstable/clamav/clamscan.1.en.html)
 
 Run ` .\tests\Test-Observe.ps1 -Live ` on Windows for ancestry, CPU and startup baseline tests. On Linux, the Python test suite exercises `/proc`, synthetic CPU counters and changes in a temporary XDG directory.
+
+## Инструкция на русском
+
+**Windows.** Распакуйте архив и откройте `Start.cmd`. Нажмите Enter, чтобы выбрать «Наблюдать за загрузками». Укажите пути к дополнительным папкам по одному на строку. Нажмите Enter на пустой строке, чтобы начать наблюдение за «Загрузками» и добавленными папками. В меню также доступны состояние Defender, быстрая и полная проверка.
+
+**Linux.** Установите ClamAV через менеджер пакетов вашей системы и обновите базу сигнатур. Запустите `python3 odyssey.py` в терминале. Введите дополнительные папки или нажмите Enter сразу, чтобы наблюдать только за «Загрузками». Для разовой проверки используйте `python3 odyssey.py scan ПУТЬ`.
+
+**Наблюдение за процессом.** В Windows запустите ` .\Observe.ps1 -TargetPid 1234 `, в Linux — `python3 observe.py --pid 1234`. Подставьте PID программы вместо `1234`. Odyssey показывает дочерние процессы, предупреждает о длительной загрузке процессора и отдельно сообщает об изменениях автозагрузки.
+
+Нажмите **Ctrl+C**, чтобы остановить наблюдение. «Проверено без обнаружений» означает, что движок не обнаружил угроз в проверенном содержимом. Открывайте файл, только если доверяете источнику. При обнаружении угрозы или ошибке проверки оставьте файл закрытым до выяснения причины.

@@ -25,7 +25,7 @@ function Get-DefenderExecutable {
     }
     $fallback = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
     if (Test-Path -LiteralPath $fallback -PathType Leaf) { return $fallback }
-    throw 'MpCmdRun.exe was not found.'
+    throw 'Не найден MpCmdRun.exe. Проверьте, установлен ли Microsoft Defender.'
 }
 
 function Invoke-DefenderScan {
@@ -52,7 +52,7 @@ function Invoke-DefenderScan {
         while (!$process.WaitForExit(250)) {
             if ($ScanType -eq 3 -and $timer.Elapsed.TotalMinutes -ge 5) {
                 $process.Kill()
-                throw 'MpCmdRun.exe did not return within five minutes.'
+                throw 'Microsoft Defender не завершил проверку за пять минут.'
             }
         }
         [pscustomobject]@{
@@ -86,14 +86,14 @@ function Get-LocalItem {
     $item = Get-Item -LiteralPath $LiteralPath -Force
     if ($item.PSProvider.Name -ne 'FileSystem' -or $item.FullName -notmatch '^[A-Za-z]:\\' -or
         $item.PSIsContainer -ne $Directory.IsPresent) {
-        throw 'Select a regular path on a local drive.'
+        throw 'Укажите обычный файл или папку на локальном диске.'
     }
     $drive = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($item.FullName))
-    if ($drive.DriveType -notin @('Fixed', 'Removable')) { throw 'The drive is not local.' }
+    if ($drive.DriveType -notin @('Fixed', 'Removable')) { throw 'Указанный диск не является локальным.' }
     $ancestor = $item
     while ($null -ne $ancestor) {
         if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw 'The path contains a link, mount point or cloud placeholder.'
+            throw 'В пути есть ссылка, точка подключения или облачный заполнитель.'
         }
         if ($ancestor.PSIsContainer) { $ancestor = $ancestor.Parent }
         else { $ancestor = $ancestor.Directory }
@@ -150,18 +150,18 @@ function Write-WatchState([string]$File, $State) {
 function Get-DefenderFailure($Scan) {
     $diagnostic = "$($Scan.Output)`n$($Scan.Errors)"
     if ($diagnostic -match '0x80070005|access is denied|access denied') {
-        return 'Defender reported a permissions error.'
+        return 'Defender сообщил об ошибке доступа.'
     }
     if ($diagnostic -match '0x800106ba|service.{0,30}(?:stopped|not running|disabled)') {
-        return 'The Microsoft Defender service is unavailable. Check Defender status.'
+        return 'Служба Microsoft Defender недоступна. Проверьте её состояние.'
     }
     if ($diagnostic -match 'cancel(?:led|ed)|timed out') {
-        return 'Defender reported a cancelled or timed-out scan.'
+        return 'Defender сообщил, что проверка отменена или истекло время ожидания.'
     }
     if ($diagnostic -match '(?im)^(?:error: )?.*(?:skip(?:ped)?|encrypted|excluded|scan limit)') {
-        return 'Defender reported skipped or restricted content.'
+        return 'Defender сообщил, что часть содержимого пропущена или недоступна.'
     }
-    return "Defender did not confirm a complete scan for this file (exit code $($Scan.ExitCode))."
+    return "Defender не подтвердил полную проверку файла (код завершения $($Scan.ExitCode))."
 }
 
 function Test-GuardFile {
@@ -175,22 +175,22 @@ function Test-GuardFile {
         $item.Refresh()
         $version = Get-FileStamp $item
         if (!$item.Exists -or ($ExpectedStamp -and $version -ne $ExpectedStamp)) {
-            return @{ Verdict = 'Retry'; Detail = 'The file changed before scanning.' }
+            return @{ Verdict = 'Retry'; Detail = 'Файл изменился перед проверкой.' }
         }
-        if ($Announce) { Write-Host "Checking: $FilePath" }
+        if ($Announce) { Write-Host "Проверяем: $FilePath" }
         $started = $true
         $scan = Invoke-DefenderScan -ScanType 3 -FilePath $item.FullName
         $verdict = Get-FileVerdict $scan $item.FullName
         $detail = if ($verdict -eq 'Unknown') { Get-DefenderFailure $scan }
-            elseif ($verdict -eq 'Threat') { 'Defender explicitly reported a detection.' }
+            elseif ($verdict -eq 'Threat') { 'Defender сообщил об обнаружении угрозы.' }
             else { '' }
         return Confirm-GuardResult $item.FullName @{ Verdict = $verdict; Started = $started; Version = $version; Detail = $detail }
     } catch [System.Management.Automation.ItemNotFoundException] {
-        return @{ Verdict = 'Retry'; Started = $started; Detail = 'The file disappeared before verification finished.' }
+        return @{ Verdict = 'Retry'; Started = $started; Detail = 'Файл исчез до завершения проверки.' }
     } catch [UnauthorizedAccessException] {
-        return @{ Verdict = 'Unknown'; Started = $started; Detail = 'The file or Defender could not be opened with your current permissions.' }
+        return @{ Verdict = 'Unknown'; Started = $started; Detail = 'Текущих прав недостаточно для доступа к файлу или Defender.' }
     } catch [IO.IOException] {
-        return @{ Verdict = 'Retry'; Started = $started; Detail = 'The file is busy or Windows could not read it. Odyssey will retry in watch mode.' }
+        return @{ Verdict = 'Retry'; Started = $started; Detail = 'Файл занят или Windows не смогла его прочитать. В режиме наблюдения Odyssey повторит проверку.' }
     } catch {
         return @{ Verdict = 'Unknown'; Started = $started; Detail = $_.Exception.Message }
     } finally {
@@ -203,7 +203,7 @@ function Confirm-GuardResult([string]$FilePath, $Result) {
         try { $current = Get-FileStamp (Get-LocalItem $FilePath) }
         catch { $current = $null }
         if ($current -ne $Result.Version) {
-            return @{ Verdict = 'Retry'; Started = $Result.Started; Detail = 'The file changed or disappeared before its result could be reported.' }
+            return @{ Verdict = 'Retry'; Started = $Result.Started; Detail = 'Файл изменился или исчез до вывода результата.' }
         }
     }
     return $Result
@@ -212,14 +212,14 @@ function Confirm-GuardResult([string]$FilePath, $Result) {
 function Show-FileResult($FilePath, $Result) {
     $now = Get-Date -Format 'HH:mm:ss'
     switch ($Result.Verdict) {
-        'Threat' { Write-Host "[$now] Threat detected - $FilePath" -ForegroundColor Red }
-        'NoDetection' { Write-Host "[$now] Scanned, no detections - $FilePath" -ForegroundColor Green }
-        default { Write-Host "[$now] Could not verify - $FilePath" -ForegroundColor Yellow }
+        'Threat' { Write-Host "[$now] Обнаружена угроза — $FilePath" -ForegroundColor Red }
+        'NoDetection' { Write-Host "[$now] Проверено без обнаружений — $FilePath" -ForegroundColor Green }
+        default { Write-Host "[$now] Не удалось проверить — $FilePath" -ForegroundColor Yellow }
     }
     if ($Result.Verdict -eq 'NoDetection') {
-        Write-Host 'Open only if you trust the source. A scan cannot guarantee safety.'
+        Write-Host 'Открывайте файл, только если доверяете источнику. Проверка не гарантирует безопасность.'
     } else {
-        Write-Host 'Do not open this file until you know why it was flagged or could not be scanned.'
+        Write-Host 'Не открывайте файл, пока не выясните причину обнаружения или ошибки проверки.'
         Write-Host $Result.Detail
     }
 }
@@ -234,10 +234,10 @@ function Get-DownloadsFolder {
 function Watch-Folders {
     $requested = @($AdditionalFolders)
     if (!$WithoutDownloads) { $requested += Get-DownloadsFolder }
-    if (!$requested.Count) { throw 'Specify at least one folder with -AdditionalFolders.' }
+    if (!$requested.Count) { throw 'Укажите хотя бы одну папку с параметром -AdditionalFolders.' }
     $roots = @($requested | ForEach-Object { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_) } | Select-Object -Unique)
-    Write-Host ('Watching: ' + ($roots -join ', '))
-    Write-Host 'Press Ctrl+C to stop.'
+    Write-Host ('Наблюдаем за папками: ' + ($roots -join ', '))
+    Write-Host 'Чтобы остановить наблюдение, нажмите Ctrl+C.'
     $known = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $folderErrors = @{}
     $cacheFile = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Odyssey Saadi\processed-v1.txt' }
@@ -253,7 +253,7 @@ function Watch-Folders {
                 $files = Get-ChildItem -LiteralPath $folder.FullName -File -Force
                 [void]$folderErrors.Remove($root)
             } catch {
-                if (!$folderErrors.ContainsKey($root)) { Write-Warning "Folder unavailable: $root. $_" }
+                if (!$folderErrors.ContainsKey($root)) { Write-Warning "Папка недоступна: $root. $_" }
                 $folderErrors[$root] = $true
                 continue
             }
@@ -299,10 +299,10 @@ function Watch-Folders {
                         $processed = $bounded
                     }
                     try {
-                        if (!$cacheFile) { throw 'Local application data folder is unavailable.' }
+                        if (!$cacheFile) { throw 'Папка локальных данных недоступна.' }
                         Write-WatchState $cacheFile $processed
                     } catch {
-                        if (!$cacheWarned) { Write-Warning "Local scan state is unavailable. Files may be checked again after restarting. $($_.Exception.Message)" }
+                        if (!$cacheWarned) { Write-Warning "Не удалось сохранить состояние наблюдения. После перезапуска Odyssey может проверить файлы повторно. $($_.Exception.Message)" }
                         $cacheWarned = $true
                     }
                 } elseif ($result.Verdict -eq 'Retry' -and ($now - $entry.Since) -lt 30) {
@@ -319,7 +319,7 @@ function Watch-Folders {
                 $entry = $known[$filePath]
                 if (!$entry.Done -and !$entry.ReportedFailure -and
                     !$folderErrors.ContainsKey([IO.Path]::GetDirectoryName($filePath))) {
-                    Show-FileResult $filePath @{ Verdict = 'Unknown'; Detail = 'The file disappeared before it could be scanned.' }
+                    Show-FileResult $filePath @{ Verdict = 'Unknown'; Detail = 'Файл исчез до начала проверки.' }
                 }
                 if (!$folderErrors.ContainsKey([IO.Path]::GetDirectoryName($filePath))) {
                     [void]$known.Remove($filePath)
@@ -331,35 +331,35 @@ function Watch-Folders {
 }
 
 function Format-Flag($Value) {
-    if ($null -eq $Value) { return 'unknown' }
-    if ($Value) { return 'yes' }
-    return 'no'
+    if ($null -eq $Value) { return 'неизвестно' }
+    if ($Value) { return 'да' }
+    return 'нет'
 }
 
 function Show-DefenderStatus {
     $status = Get-MpComputerStatus
-    if (!$status) { throw 'Microsoft Defender did not report its status.' }
+    if (!$status) { throw 'Microsoft Defender не сообщил о своём состоянии.' }
     [void](Get-DefenderExecutable)
-    Write-Host "Microsoft Defender mode: $($status.AMRunningMode)"
-    Write-Host "Service running: $(Format-Flag $status.AMServiceEnabled)"
-    Write-Host "Antivirus enabled: $(Format-Flag $status.AntivirusEnabled)"
-    Write-Host "Real-time protection: $(Format-Flag $status.RealTimeProtectionEnabled)"
-    Write-Host "Signatures out of date (Defender status): $(Format-Flag $status.DefenderSignaturesOutOfDate)"
-    Write-Host "Signatures $($status.AntivirusSignatureVersion), last updated: $($status.AntivirusSignatureLastUpdated)"
+    Write-Host "Режим Microsoft Defender: $($status.AMRunningMode)"
+    Write-Host "Служба запущена: $(Format-Flag $status.AMServiceEnabled)"
+    Write-Host "Антивирус включён: $(Format-Flag $status.AntivirusEnabled)"
+    Write-Host "Защита в реальном времени: $(Format-Flag $status.RealTimeProtectionEnabled)"
+    Write-Host "Сигнатуры устарели (по данным Defender): $(Format-Flag $status.DefenderSignaturesOutOfDate)"
+    Write-Host "Версия сигнатур $($status.AntivirusSignatureVersion), последнее обновление: $($status.AntivirusSignatureLastUpdated)"
 }
 
 function Start-SystemScan([int]$ScanType) {
-    Write-Host 'Microsoft Defender is scanning. Wait for the result.'
+    Write-Host 'Microsoft Defender выполняет проверку. Дождитесь результата.'
     $scan = Invoke-DefenderScan $ScanType
     if ($scan.ExitCode -eq 0 -and $scan.Output -match '(?m)^Scan finished\.\s*$' -and
         [string]::IsNullOrWhiteSpace($scan.Errors)) {
-        Write-Host 'Scan completed. Defender either found no threats or successfully remediated its detections.'
+        Write-Host 'Проверка завершена. Defender не нашёл угроз либо успешно обработал обнаруженные угрозы.'
     } else {
-        Write-Warning "Scan outcome unconfirmed (Defender exit code $($scan.ExitCode)). A detection or scan error may require attention."
+        Write-Warning "Результат не подтверждён (код Defender $($scan.ExitCode)). Возможно, обнаружена угроза или произошла ошибка проверки."
     }
     if ($scan.Output) { Write-Host $scan.Output.Trim() }
     if ($scan.Errors) { Write-Host $scan.Errors.Trim() }
-    Write-Host 'Details: Windows Security > Virus & threat protection > Protection history.'
+    Write-Host 'Подробнее: «Безопасность Windows» → «Защита от вирусов и угроз» → «Журнал защиты».'
 }
 
 function Invoke-Guard([string]$Action) {
@@ -367,11 +367,11 @@ function Invoke-Guard([string]$Action) {
         'Status' { Show-DefenderStatus }
         'Watch' {
             try { Watch-Folders }
-            finally { [Console]::WriteLine('Stopped') }
+            finally { [Console]::WriteLine('Наблюдение остановлено') }
         }
         'File' {
-            if (!$Path) { throw 'Specify a file with -Path.' }
-            Write-Host "Checking: $Path"
+            if (!$Path) { throw 'Укажите файл с параметром -Path.' }
+            Write-Host "Проверяем: $Path"
             Show-FileResult $Path (Confirm-GuardResult $Path (Test-GuardFile $Path))
         }
         'Quick' { Start-SystemScan 1 }
@@ -386,13 +386,13 @@ if ($Mode -eq 'Menu') {
         if ($Host.UI.RawUI.WindowSize.Width -ge 50) {
             Get-Content -LiteralPath (Join-Path $PSScriptRoot 'assets\terminal-banner.txt') | Write-Host
         } else { Write-Host 'ODYSSEY' }
-        Write-Host 'Odyssey Saadi - Computer protection against trojans'
+        Write-Host 'Odyssey Saadi — защита компьютера от троянов'
         Write-Host 'GitHub: sadi-m'
     }
     while ($true) {
-        Write-Host "`n1. Watch incoming files   2. Defender status"
-        Write-Host '3. Quick scan   4. Full scan   0. Exit'
-        $choice = Read-Host 'Choose a mode (Enter to watch)'
+        Write-Host "`n1. Наблюдать за загрузками   2. Состояние Defender"
+        Write-Host '3. Быстрая проверка   4. Полная проверка   0. Выход'
+        $choice = Read-Host 'Выберите режим (Enter — начать наблюдение)'
         if ($null -eq $choice -or $choice -eq '0') { break }
         if ([string]::IsNullOrWhiteSpace($choice)) { $choice = '1' }
         $actions = @{ '1' = 'Watch'; '2' = 'Status'; '3' = 'Quick'; '4' = 'Full' }
@@ -400,7 +400,7 @@ if ($Mode -eq 'Menu') {
         try {
             if ($choice -eq '1' -and !$AdditionalFolders.Count -and !$WithoutDownloads) {
                 $folders = @(while ($true) {
-                    $folder = Read-Host 'Additional folder path (Enter to start watching Downloads and any extras)'
+                    $folder = Read-Host 'Путь к дополнительной папке (Enter без пути — начать наблюдение)'
                     if ([string]::IsNullOrWhiteSpace($folder)) { break }
                     $folder.Trim().Trim('"')
                 })
@@ -410,12 +410,12 @@ if ($Mode -eq 'Menu') {
                 }
             } else { Invoke-Guard $actions[$choice] }
         }
-        catch { Write-Warning "Operation failed. $_" }
+        catch { Write-Warning "Не удалось выполнить операцию. $_" }
     }
 } else {
     try { Invoke-Guard $Mode }
     catch {
-        Write-Warning "Operation failed. $_"
+        Write-Warning "Не удалось выполнить операцию. $_"
         exit 1
     }
 }
